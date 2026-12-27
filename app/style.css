@@ -102,7 +102,7 @@ input[type="date"] { color-scheme: dark; }
 }
 #video { flex: 0 0 var(--videoh); }
 #video.folded { flex-basis: auto; }
-#video.folded .views, #video.folded #vBar2 { display: none; }
+#video.folded .views, #video.folded #vBar2, #video.folded .popbar { display: none; }
 
 #racebox {
   position: relative;
@@ -260,3 +260,14 @@ code { background: #101216; padding: 0 4px; border-radius: 3px; }
 body.v-jra .only-nar, body.v-nar .only-jra { display: none !important; }
 .orgtag { padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 700; color: #10131a; background: #6fcf97; }
 body.v-nar .orgtag { background: #8fb4ff; }
+
+/* 投票サイトが開いた別ウィンドウの切り替え（地方競馬用） */
+.popbar {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  padding: 3px 6px; flex: 0 0 auto; min-width: 0;
+  border-bottom: 1px solid var(--line); background: #171a20;
+}
+.popbar[hidden] { display: none; }
+.popbar .pchip { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.popbar .pctl { padding: 1px 7px; }
+.popbar .psc { min-width: 38px; text-align: right; }

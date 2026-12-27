@@ -2,7 +2,7 @@
 // 競馬ウィンドウ：残り時間の一覧・Claude・映像・投票画面 を1つの窓に並べる。
 // 同じソースから2つのアプリを作る：中央競馬用（即PAT）と、地方競馬用（SPAT4）。
 // このアプリは投票の入力や購入を一切行わない。投票サイトの画面を表示するだけ。
-const { app, BrowserWindow, ipcMain, session, Menu, shell, safeStorage, webContents } = require('electron');
+const { app, BrowserWindow, ipcMain, session, Menu, shell, safeStorage, webContents, WebContentsView } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const buildFillScript = require('./ipatfill.js');
@@ -64,6 +64,9 @@ function createWindow() {
     win.show();
   });
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  win.on('close', () => {
+    for (const p of popups.values()) { try { p.wc.close(); } catch (_err) { /* もう無い */ } }
+  });
   win.on('closed', () => { win = null; });
 }
 
@@ -77,7 +80,10 @@ app.on('web-contents-created', (_e, wc) => {
   });
   if (wc.getType() === 'webview') {
     // サイトが別ウィンドウを開く場合は、同じログイン状態の小窓として開く
-    wc.setWindowOpenHandler(({ url }) => {
+    wc.setWindowOpenHandler((details) => {
+      // 地方競馬用：SPAT4が開く別ウィンドウ（ライブ映像・ライブ投票など）は、窓の中の枠に入れる
+      if (IS_NAR && wc.session === session.fromPartition('spat4')) return popupAction(wc, details);
+      const { url } = details;
       if (!/^https:\/\//i.test(url)) return { action: 'deny' };
       return {
         action: 'allow',
@@ -85,6 +91,215 @@ app.on('web-contents-created', (_e, wc) => {
       };
     });
   }
+});
+
+// ---- SPAT4が開く別ウィンドウを、窓の中の枠（左上＝映像、右＝投票）に入れる ----
+// 別ウィンドウの中身には手を加えない（表示する場所と大きさを決めるだけ）。入力も購入もしない。
+const popups = new Map();                        // id → { id, view, wc, slot, name, title, featW, mul, moved }
+let popSeq = 0;
+const slotRects = { video: null, vote: null };   // 画面側から届く、枠の位置と大きさ
+const activePop = { video: null, vote: null };   // 各枠で表に出している別ウィンドウ（null＝元の画面）
+let popPrefs = null;                             // 次回も同じ枠・同じ大きさで開くための覚え書き
+const popPrefsFile = () => path.join(app.getPath('userData'), 'popups.json');
+function loadPopPrefs() {
+  if (popPrefs) return popPrefs;
+  try { popPrefs = JSON.parse(fs.readFileSync(popPrefsFile(), 'utf8')); } catch (_err) { popPrefs = null; }
+  if (!popPrefs || typeof popPrefs !== 'object') popPrefs = {};
+  if (!popPrefs.slots || typeof popPrefs.slots !== 'object') popPrefs.slots = {};
+  if (!popPrefs.zoom || typeof popPrefs.zoom !== 'object') popPrefs.zoom = {};
+  return popPrefs;
+}
+function savePopPrefs() {
+  try { fs.writeFileSync(popPrefsFile(), JSON.stringify(popPrefs)); } catch (_err) { /* 覚えられなくても動く */ }
+}
+const popKeys = (p) => [p.name ? `n:${p.name}` : '', p.title ? `t:${p.title}` : ''].filter(Boolean);
+const isTestLocal = (u) => !!process.env.KEIBA_TEST && /^http:\/\/127\.0\.0\.1[:/]/.test(u);
+const popUrlOk = (u) => u === '' || u === 'about:blank' || /^https:\/\//i.test(u) || isTestLocal(u);
+
+function popupAction(opener, details) {
+  if (!win || !popUrlOk(details.url || '')) return { action: 'deny' };
+  return { action: 'allow', createWindow: (options) => adoptPopup(opener, details, options) };
+}
+
+function guessSlot(p, parent) {
+  const prefs = loadPopPrefs();
+  if (p.name && prefs.slots[`n:${p.name}`]) return prefs.slots[`n:${p.name}`];
+  if (parent) return parent.slot;                               // 別ウィンドウがさらに開いたものは、同じ枠に
+  const hint = `${p.name} ${p.url}`;
+  if (/vote|touhyo|tohyo|bet/i.test(hint)) return 'vote';
+  if (/live|movie|video|eizo|stream|player/i.test(hint)) return 'video';
+  if (p.featW && p.featW < 900) return 'video';                  // 小さい別ウィンドウは映像とみなす
+  return 'vote';
+}
+function slotByTitle(title) {
+  const prefs = loadPopPrefs();
+  if (prefs.slots[`t:${title}`]) return prefs.slots[`t:${title}`];
+  if (/投票/.test(title)) return 'vote';
+  if (/映像|中継|ライブ|LIVE/i.test(title)) return 'video';
+  return '';
+}
+
+function adoptPopup(opener, details, options) {
+  const view = options.webContents
+    ? new WebContentsView({ webContents: options.webContents })
+    : new WebContentsView({ webPreferences: Object.assign({}, options.webPreferences, { preload: undefined, nodeIntegration: false, contextIsolation: true }) });
+  const wc = view.webContents;
+  const m = /(?:^|[,\s])width\s*=\s*(\d+)/i.exec(details.features || '');
+  const mh = /(?:^|[,\s])height\s*=\s*(\d+)/i.exec(details.features || '');
+  const name = details.frameName && !/^_/.test(details.frameName) ? String(details.frameName).slice(0, 80) : '';
+  const p = { id: ++popSeq, view, wc, name, url: details.url || '', title: '', featW: m ? +m[1] : 0, featH: mh ? +mh[1] : 0, mul: 1, moved: false };
+  const parent = [...popups.values()].find((x) => x.wc === opener);
+  p.slot = guessSlot(p, parent);
+  p.fixed = !!(name && loadPopPrefs().slots[`n:${name}`]);        // 前に置き場所を決めてあるもの
+  if (name && loadPopPrefs().zoom[`n:${name}`]) p.mul = +loadPopPrefs().zoom[`n:${name}`] || 1;
+  popups.set(p.id, p);
+  activePop[p.slot] = p.id;
+  view.setBackgroundColor('#ffffff');
+  win.contentView.addChildView(view);
+
+  wc.setWindowOpenHandler((d) => popupAction(wc, d));
+  wc.on('will-navigate', (ev, url) => { if (!popUrlOk(url)) ev.preventDefault(); });
+  wc.on('page-title-updated', (_ev, title) => {
+    p.title = String(title || '').slice(0, 80);
+    // 題名がわかった時点で、置き場所を一度だけ見直す（自分で動かしたもの・前に決めたものは動かさない）
+    if (!p.moved && !p.fixed && !p.titleChecked && p.title && !/^(about:|https?:)/.test(p.title)) {
+      p.titleChecked = true;
+      const to = slotByTitle(p.title);
+      if (to && to !== p.slot) setPopSlot(p, to);
+      const z = loadPopPrefs().zoom[`t:${p.title}`];
+      if (z && !(p.name && loadPopPrefs().zoom[`n:${p.name}`])) p.mul = +z || 1;
+    }
+    layoutPopups();
+    sendPopState();
+  });
+  wc.once('destroyed', () => {
+    popups.delete(p.id);
+    try { if (win && !win.isDestroyed()) win.contentView.removeChildView(view); } catch (_err) { /* もう無い */ }
+    if (activePop[p.slot] === p.id) {
+      const rest = [...popups.values()].filter((x) => x.slot === p.slot);
+      activePop[p.slot] = rest.length ? rest[rest.length - 1].id : null;
+    }
+    layoutPopups();
+    sendPopState();
+  });
+  layoutPopups();
+  sendPopState();
+  return wc;
+}
+
+function setPopSlot(p, slot) {
+  if (slot !== 'video' && slot !== 'vote') return;
+  const from = p.slot;
+  if (from === slot) return;
+  p.slot = slot;
+  if (activePop[from] === p.id) {
+    const rest = [...popups.values()].filter((x) => x.slot === from);
+    activePop[from] = rest.length ? rest[rest.length - 1].id : null;
+  }
+  activePop[slot] = p.id;
+}
+
+// 枠に合わせた倍率。別ウィンドウの指定の幅がわかるときは、その幅が枠に収まる倍率にする
+function popScale(p, r) {
+  let fit = 1;
+  if (p.featW >= 200) fit = r.width / p.featW;
+  // 映像の枠では、縦も切れないように収める
+  if (p.slot === 'video' && p.featW >= 200 && p.featH >= 150) fit = Math.min(fit, r.height / p.featH);
+  fit = p.slot === 'video' ? Math.max(0.25, Math.min(2, fit)) : Math.max(0.5, Math.min(1, fit));
+  return Math.max(0.25, Math.min(3, fit * (p.mul || 1)));
+}
+function layoutPopups() {
+  if (!win || win.isDestroyed()) return;
+  const zf = win.webContents.getZoomFactor() || 1;
+  for (const p of popups.values()) {
+    if (p.wc.isDestroyed()) continue;
+    const r = slotRects[p.slot];
+    const active = activePop[p.slot] === p.id;
+    const show = active && !!r && r.visible && r.width >= 40 && r.height >= 40;
+    try {
+      p.wc.setAudioMuted(!active);          // 表に出していないものは音を消す
+      p.view.setVisible(show);
+      if (!show) continue;
+      const b = { x: Math.round(r.x * zf), y: Math.round(r.y * zf), width: Math.round(r.width * zf), height: Math.round(r.height * zf) };
+      p.view.setBounds(b);
+      // 倍率は、この別ウィンドウだけに効く形でかける（同じサイトのほかの画面には影響させない）
+      const sc = popScale(p, r) * zf;
+      p.scale = sc;
+      if (Math.abs(sc - 1) < 0.01) {
+        if (p.emu) { p.wc.disableDeviceEmulation(); p.emu = false; }
+      } else {
+        const vs = { width: Math.max(1, Math.round(b.width / sc)), height: Math.max(1, Math.round(b.height / sc)) };
+        p.wc.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: vs, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, viewSize: vs, scale: sc });
+        p.emu = true;
+      }
+    } catch (_err) { /* 閉じる途中 */ }
+  }
+}
+function popState() {
+  return {
+    active: { video: activePop.video, vote: activePop.vote },
+    list: [...popups.values()].map((p) => ({ id: p.id, slot: p.slot, title: p.title || p.name || '別ウィンドウ', scale: Math.round((p.scale || 1) * 100) })),
+  };
+}
+function sendPopState() {
+  if (win && !win.isDestroyed()) win.webContents.send('popups:state', popState());
+}
+const popOf = (e, id) => (fromOurWindow(e) ? popups.get(Number(id)) : null);
+ipcMain.on('popups:slots', (e, rects) => {
+  if (!fromOurWindow(e) || !rects) return;
+  for (const k of ['video', 'vote']) {
+    const r = rects[k];
+    slotRects[k] = r && [r.x, r.y, r.width, r.height].every(Number.isFinite)
+      ? { x: r.x, y: r.y, width: r.width, height: r.height, visible: !!r.visible } : null;
+  }
+  layoutPopups();
+});
+ipcMain.handle('popups:list', (e) => (fromOurWindow(e) ? popState() : { active: {}, list: [] }));
+ipcMain.handle('popups:activate', (e, slot, id) => {
+  if (!fromOurWindow(e) || (slot !== 'video' && slot !== 'vote')) return false;
+  const p = id == null ? null : popups.get(Number(id));
+  activePop[slot] = p && p.slot === slot ? p.id : null;
+  layoutPopups();
+  sendPopState();
+  return true;
+});
+ipcMain.handle('popups:move', (e, id) => {
+  const p = popOf(e, id);
+  if (!p) return false;
+  setPopSlot(p, p.slot === 'video' ? 'vote' : 'video');
+  p.moved = true;
+  for (const k of popKeys(p)) loadPopPrefs().slots[k] = p.slot;   // 次も同じ枠に開く
+  savePopPrefs();
+  layoutPopups();
+  sendPopState();
+  return true;
+});
+ipcMain.handle('popups:close', (e, id) => {
+  const p = popOf(e, id);
+  if (!p) return false;
+  try { p.wc.close(); } catch (_err) { /* もう無い */ }
+  return true;
+});
+ipcMain.handle('popups:nav', (e, id, what) => {
+  const p = popOf(e, id);
+  if (!p) return false;
+  try {
+    if (what === 'reload') p.wc.reload();
+    else if (what === 'back' && p.wc.navigationHistory.canGoBack()) p.wc.navigationHistory.goBack();
+  } catch (_err) { return false; }
+  return true;
+});
+ipcMain.handle('popups:zoom', (e, id, dir) => {
+  const p = popOf(e, id);
+  if (!p) return false;
+  p.mul = dir === 0 ? 1 : Math.max(0.3, Math.min(3, (p.mul || 1) * (dir > 0 ? 1.1 : 1 / 1.1)));
+  for (const k of popKeys(p)) {
+    if (p.mul === 1) delete loadPopPrefs().zoom[k]; else loadPopPrefs().zoom[k] = Math.round(p.mul * 1000) / 1000;
+  }
+  savePopPrefs();
+  layoutPopups();
+  sendPopState();
+  return true;
 });
 
 // ---- 今日のレースと発走時刻、結果（netkeibaのページを1枚ずつ読む） ----
@@ -391,6 +606,7 @@ app.whenReady().then(() => {
   createWindow();
   setupUpdater();
   if (process.env.KEIBA_TEST) {
+    global.__kwPopups = popups;
     try { require('./test/hook.js')(() => win); } catch (e) { console.error('test hook', e); }
   }
 });

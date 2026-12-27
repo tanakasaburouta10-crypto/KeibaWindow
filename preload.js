@@ -19,4 +19,13 @@ contextBridge.exposeInMainWorld('keiba', {
   updateInstall: () => ipcRenderer.invoke('update:install'),
   onUpdate: (cb) => ipcRenderer.on('update:state', (_e, st) => cb(st)),
   version: () => ipcRenderer.invoke('app:version'),
+  // 投票サイトが開く別ウィンドウを、窓の中の枠に入れて扱う（地方競馬用）
+  popSlots: (rects) => ipcRenderer.send('popups:slots', rects),
+  popList: () => ipcRenderer.invoke('popups:list'),
+  popActivate: (slot, id) => ipcRenderer.invoke('popups:activate', slot, id),
+  popMove: (id) => ipcRenderer.invoke('popups:move', id),
+  popClose: (id) => ipcRenderer.invoke('popups:close', id),
+  popNav: (id, what) => ipcRenderer.invoke('popups:nav', id, what),
+  popZoom: (id, dir) => ipcRenderer.invoke('popups:zoom', id, dir),
+  onPopups: (cb) => ipcRenderer.on('popups:state', (_e, st) => cb(st)),
 });

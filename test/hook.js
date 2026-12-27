@@ -112,6 +112,7 @@ module.exports = (getWin) => {
       // 画面から選んだときの流れ
       const dt = new DataTransfer(); dt.items.add(new File([buf], '選んだ音.wav', { type: 'audio/wav' }));
       const fi = document.getElementById('sndFile');
+      fi.click = () => {};   // 確認のときは、ファイルを選ぶ窓を開かない
       document.getElementById('snd2').value = 'file'; document.getElementById('snd2').dispatchEvent(new Event('change'));
       fi.files = dt.files; fi.dispatchEvent(new Event('change'));
       await wait(800);
@@ -164,6 +165,64 @@ module.exports = (getWin) => {
     cred.staleSpatFile = fs.existsSync(path.join(ud, 'spat4-ids.bin'));
     await js(`document.getElementById('crClose').click()`);
     fs.writeFileSync(path.join(out, 'cred.json'), JSON.stringify(cred, null, 1));
+    // 別ウィンドウを枠に入れる動き（地方競馬用。見本サイトで確かめる）
+    if (NAR && process.env.KEIBA_TEST_ORIGIN) {
+      const O = process.env.KEIBA_TEST_ORIGIN;
+      const { execFileSync } = require('child_process');
+      const xshot = (name) => { try { execFileSync('import', ['-window', 'root', path.join(out, name)]); } catch (e) { console.error('xshot', e.message); } };
+      const pops = () => [...global.__kwPopups.values()];
+      const snap = async () => Promise.all(pops().map(async (p) => ({
+        id: p.id, slot: p.slot, name: p.name, title: p.title, featW: p.featW, mul: p.mul, scale: Math.round((p.scale || 1) * 100) / 100,
+        bounds: p.view.getBounds(), visible: p.view.getVisible(), muted: p.wc.isAudioMuted(), type: p.wc.getType(), url: p.wc.getURL(),
+        text: await p.wc.executeJavaScript(`document.body.innerText.replace(/\\s+/g, ' ').slice(0, 160)`).catch((e) => 'ERR ' + e.message),
+      })));
+      const bars = () => js(`({ v: document.getElementById('vPops').hidden ? '(隠)' : [...document.getElementById('vPops').children].map(b => b.textContent + (b.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' | '),
+        i: document.getElementById('iPops').hidden ? '(隠)' : [...document.getElementById('iPops').children].map(b => b.textContent + (b.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' | '),
+        vRect: (r => [r.left, r.top, r.width, r.height].map(Math.round))(document.getElementById('vViews').getBoundingClientRect()),
+        iRect: (r => [r.left, r.top, r.width, r.height].map(Math.round))(document.getElementById('iViews').getBoundingClientRect()) })`);
+      const pp = {};
+      await js(`(async () => { const w = document.querySelector('#iViews webview'); await w.loadURL(${JSON.stringify(O + '/menu.html')}); })()`);
+      await wait(800);
+      const click = (id) => js(`document.querySelector('#iViews webview').executeJavaScript("document.getElementById('${id}').click()", true)`);
+      await click('bLive'); await wait(1500);
+      pp.afterLive = await snap(); pp.barsLive = await bars();
+      await click('bVote'); await wait(1500);
+      pp.afterVote = await snap(); pp.barsVote = await bars();
+      xshot('x-pop1.png');
+      await click('aHelp'); await wait(1500);
+      pp.afterHelp = (await snap()).map((p) => [p.id, p.slot, p.title, p.visible, p.muted]); pp.barsHelp = await bars();
+      // 元の画面へ伝わるか（別ウィンドウと元の画面のつながり）
+      const vote = pops().find((p) => /投票/.test(p.title));
+      await vote.wc.executeJavaScript(`window.opener && window.opener.fromChild('投票画面から')`, true);
+      pp.openerLink = await js(`document.querySelector('#iViews webview').executeJavaScript("document.getElementById('back').textContent")`);
+      // 元のSPAT4を表に出す → 別ウィンドウは隠れて消音
+      await js(`document.querySelector('#iPops button').click()`); await wait(500);
+      pp.baseShown = (await snap()).map((p) => [p.title, p.slot, p.visible, p.muted]); pp.barsBase = await bars();
+      // IDの設定の小窓を開いている間は、右の枠の別ウィンドウを隠す
+      await js(`[...document.querySelectorAll('#iPops button')].find(b => b.textContent.includes('ライブ投票')).click()`); await wait(400);
+      await js(`document.getElementById('iCred').click()`); await wait(500);
+      pp.credOpen = (await snap()).map((p) => [p.title, p.visible]);
+      await js(`document.getElementById('crClose').click()`); await wait(500);
+      pp.credClosed = (await snap()).map((p) => [p.title, p.visible]);
+      // 倍率、枠の移動（覚える）、畳む、閉じる
+      await js(`[...document.querySelectorAll('#vPops button')].find(b => b.textContent === '＋').click()`); await wait(500);
+      pp.zoomed = (await snap()).filter((p) => p.slot === 'video').map((p) => [p.title, p.mul, p.scale, p.text]);
+      await js(`document.getElementById('vFold').click()`); await wait(500);
+      pp.folded = (await snap()).filter((p) => p.slot === 'video').map((p) => [p.title, p.visible, p.muted]);
+      await js(`document.getElementById('vFold').click()`); await wait(500);
+      await js(`[...document.querySelectorAll('#iPops button')].find(b => b.textContent.includes('ご利用')).click()`); await wait(300);
+      await js(`[...document.querySelectorAll('#iPops button')].find(b => b.textContent === '左上の枠へ').click()`); await wait(600);
+      pp.moved = (await snap()).map((p) => [p.title, p.slot, p.visible, p.muted]); pp.barsMoved = await bars();
+      xshot('x-pop2.png');
+      pp.prefs = JSON.parse(fs.readFileSync(path.join(ud, 'popups.json'), 'utf8'));
+      pp.baseVideoMuted = await js(`document.querySelector('#vViews webview').isAudioMuted()`).catch((e) => 'ERR ' + e.message);
+      await vote.wc.executeJavaScript(`document.getElementById('cl').click()`, true); await wait(700);
+      pp.afterClose = (await snap()).map((p) => [p.title, p.slot, p.visible]); pp.barsClose = await bars();
+      for (const p of pops()) p.wc.close();
+      await wait(700);
+      pp.allClosed = [pops().length, await bars()];
+      fs.writeFileSync(path.join(out, 'pop.json'), JSON.stringify(pp, null, 1));
+    }
     if (process.env.KEIBA_TEST_URL) {
       await js(`(() => { const i = document.getElementById('cUrl'); i.value = ${JSON.stringify(process.env.KEIBA_TEST_URL)}; i.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'}));
         const v = document.getElementById('vUrl'); v.value = ${JSON.stringify(process.env.KEIBA_TEST_URL)}; v.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'})); })()`);

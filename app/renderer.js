@@ -911,6 +911,10 @@ function applyFold() {
 }
 let videoView = null;
 let videoMuted = false;
+// 元の映像の音。SPAT4のライブ映像などが表に出ている間は、二重に鳴らないよう消す
+function applyVideoMute() {
+  safe(videoView, (w) => w.setAudioMuted(videoMuted || popState.active.video != null));
+}
 function renderFavs() {
   const sel = $('vFavs');
   sel.textContent = '';
@@ -940,7 +944,7 @@ function setupVideo() {
   };
   videoView.addEventListener('did-navigate', onNav);
   videoView.addEventListener('did-navigate-in-page', onNav);
-  videoView.addEventListener('dom-ready', () => safe(videoView, (w) => w.setAudioMuted(videoMuted)));
+  videoView.addEventListener('dom-ready', applyVideoMute);
 
   const go = (url) => {
     if (videoView._ready) safe(videoView, (w) => w.loadURL(url));
@@ -952,11 +956,11 @@ function setupVideo() {
     if (url) go(url);
   });
   $('vUrl').addEventListener('focus', (e) => e.target.select());
-  $('vBack').addEventListener('click', () => safe(videoView, (w) => w.canGoBack() && w.goBack()));
-  $('vReload').addEventListener('click', () => safe(videoView, (w) => w.reload()));
+  $('vBack').addEventListener('click', () => { if (!popNav('video', 'back')) safe(videoView, (w) => w.canGoBack() && w.goBack()); });
+  $('vReload').addEventListener('click', () => { if (!popNav('video', 'reload')) safe(videoView, (w) => w.reload()); });
   $('vMute').addEventListener('click', () => {
     videoMuted = !videoMuted;
-    safe(videoView, (w) => w.setAudioMuted(videoMuted));
+    applyVideoMute();
     $('vMute').textContent = videoMuted ? '🔇' : '🔊';
   });
 
@@ -1024,20 +1028,21 @@ function showVote(key) {
 }
 function setupIpat() {
   $('iHome').addEventListener('click', () => {
+    if (popState.active.vote != null) window.keiba.popActivate('vote', null);   // 元のSPAT4の画面を表に出す
     const wv = curVote();
     const home = VOTE[state.votePane].home;
     if (wv && wv._ready) safe(wv, (w) => w.loadURL(home));
     else if (wv) wv.setAttribute('src', home);
   });
-  $('iBack').addEventListener('click', () => safe(curVote(), (w) => w.canGoBack() && w.goBack()));
-  $('iReload').addEventListener('click', () => safe(curVote(), (w) => w.reload()));
+  $('iBack').addEventListener('click', () => { if (!popNav('vote', 'back')) safe(curVote(), (w) => w.canGoBack() && w.goBack()); });
+  $('iReload').addEventListener('click', () => { if (!popNav('vote', 'reload')) safe(curVote(), (w) => w.reload()); });
   const zoom = (delta) => {
     state.zoom.ipat = clamp(Math.round((state.zoom.ipat + delta) * 10) / 10, 0.5, 2);
     save();
     for (const wv of Object.values(voteViews)) safe(wv, (w) => w.setZoomFactor(state.zoom.ipat));
   };
-  $('iZoomOut').addEventListener('click', () => zoom(-0.1));
-  $('iZoomIn').addEventListener('click', () => zoom(0.1));
+  $('iZoomOut').addEventListener('click', () => { if (!popZoomActive('vote', -1)) zoom(-0.1); });
+  $('iZoomIn').addEventListener('click', () => { if (!popZoomActive('vote', 1)) zoom(0.1); });
 
   // ---- 保存したIDの入力（暗証番号は扱わない。ログインボタンも押さない） ----
   // 即PATとSPAT4で別々に保存する
@@ -1131,6 +1136,103 @@ function setupIpat() {
   refreshCred();
 }
 let refreshCredMsg = () => {};
+
+// ---------- 投票サイトが開く別ウィンドウ（ライブ映像・ライブ投票など）を、枠の中で扱う ----------
+// 中身には触らない。どの枠に出すか・大きさ・閉じる、だけを扱う。
+let popState = { active: { video: null, vote: null }, list: [] };
+const POP_SLOTS = {
+  video: { bar: 'vPops', views: 'vViews', base: '元の映像', other: '右の枠へ' },
+  vote: { bar: 'iPops', views: 'iViews', base: IS_NAR ? 'SPAT4' : '即PAT', other: '左上の枠へ' },
+};
+function activePopId(slot) {
+  const id = popState.active[slot];
+  return id != null && popState.list.some((p) => p.id === id && p.slot === slot) ? id : null;
+}
+function popNav(slot, what) {
+  const id = activePopId(slot);
+  if (id == null) return false;
+  window.keiba.popNav(id, what);
+  return true;
+}
+function popZoomActive(slot, dir) {
+  const id = activePopId(slot);
+  if (id == null) return false;
+  window.keiba.popZoom(id, dir);
+  return true;
+}
+function renderPopBars() {
+  for (const [slot, cfg] of Object.entries(POP_SLOTS)) {
+    const bar = $(cfg.bar);
+    const mine = popState.list.filter((p) => p.slot === slot);
+    bar.textContent = '';
+    bar.hidden = !mine.length;
+    if (!mine.length) continue;
+    const act = activePopId(slot);
+    const mk = (label, title, pressed, onClick, cls) => {
+      const b = document.createElement('button');
+      b.className = cls || 'seg pchip';
+      b.textContent = label;
+      b.title = title;
+      if (pressed != null) b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      b.addEventListener('click', onClick);
+      bar.appendChild(b);
+      return b;
+    };
+    mk(cfg.base, '元の画面を表に出す', act == null, () => window.keiba.popActivate(slot, null));
+    for (const p of mine) {
+      mk(p.title, `${p.title}（SPAT4が開いた別ウィンドウ）`, act === p.id, () => window.keiba.popActivate(slot, p.id));
+    }
+    const cur = mine.find((p) => p.id === act);
+    if (cur) {
+      const sp = document.createElement('span');
+      sp.className = 'grow';
+      bar.appendChild(sp);
+      mk('−', '小さく', null, () => window.keiba.popZoom(cur.id, -1), 'pctl');
+      const sc = document.createElement('span');
+      sc.className = 'muted small psc';
+      sc.textContent = `${cur.scale}%`;
+      sc.title = '倍率（押すと自動に戻す）';
+      sc.addEventListener('click', () => window.keiba.popZoom(cur.id, 0));
+      bar.appendChild(sc);
+      mk('＋', '大きく', null, () => window.keiba.popZoom(cur.id, 1), 'pctl');
+      mk(cfg.other, 'この画面をもう一方の枠へ移す（次からも同じ枠に開きます）', null, () => window.keiba.popMove(cur.id), 'pctl');
+      mk('✕', 'この画面を閉じる', null, () => window.keiba.popClose(cur.id), 'pctl');
+    }
+  }
+}
+// 枠の位置と大きさを伝える。設定の小窓やドラッグ中は、上に重ならないよう隠す
+let slotTimer = 0;
+function reportSlots() {
+  const dragging = !$('veil').hidden;
+  const rect = (id, hiddenNow) => {
+    const r = $(id).getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height, visible: !hiddenNow && !dragging && r.width > 0 && r.height > 0 };
+  };
+  window.keiba.popSlots({
+    video: rect('vViews', !!state.videoFolded),
+    vote: rect('iViews', !$('credPanel').hidden),
+  });
+}
+function reportSlotsSoon() {
+  cancelAnimationFrame(slotTimer);
+  slotTimer = requestAnimationFrame(reportSlots);
+}
+async function setupPopups() {
+  window.keiba.onPopups((st) => {
+    popState = st || popState;
+    renderPopBars();
+    applyVideoMute();
+    reportSlotsSoon();
+  });
+  const ro = new ResizeObserver(reportSlotsSoon);
+  for (const id of ['vViews', 'iViews', 'video', 'left', 'right']) ro.observe($(id));
+  const mo = new MutationObserver(reportSlotsSoon);
+  for (const id of ['veil', 'credPanel', 'video']) mo.observe($(id), { attributes: true, attributeFilter: ['hidden', 'class'] });
+  window.addEventListener('resize', reportSlotsSoon);
+  try { popState = (await window.keiba.popList()) || popState; } catch (_e) { /* 無くても動く */ }
+  renderPopBars();
+  reportSlots();
+}
 
 // ---------- 版と自動更新の表示 ----------
 async function setupUpdate() {
@@ -1417,6 +1519,7 @@ function init() {
   setupSettings();
   setupRaces();
   setupUpdate();
+  setupPopups();
   for (const n of [1, 2]) if (state.sound[`file${n}`]) loadCustomSound(n);
 }
 window.addEventListener('DOMContentLoaded', init);
