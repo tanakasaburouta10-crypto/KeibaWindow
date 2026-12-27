@@ -2,18 +2,35 @@
 /* 競馬ウィンドウ 画面側。投票の入力・購入は一切しない（即PATの画面を並べるだけ）。 */
 
 const VENUES = {
-  '01': '札幌', '02': '函館', '03': '福島', '04': '新潟', '05': '東京',
-  '06': '中山', '07': '中京', '08': '京都', '09': '阪神', '10': '小倉',
+  jra: {
+    '01': '札幌', '02': '函館', '03': '福島', '04': '新潟', '05': '東京',
+    '06': '中山', '07': '中京', '08': '京都', '09': '阪神', '10': '小倉',
+  },
+  nar: {
+    '30': '門別', '35': '盛岡', '36': '水沢', '42': '浦和', '43': '船橋', '44': '大井', '45': '川崎',
+    '46': '金沢', '47': '笠松', '48': '名古屋', '50': '園田', '51': '姫路', '54': '高知', '55': '佐賀', '65': '帯広',
+  },
 };
+const JRA_NAMES = Object.values(VENUES.jra);
+const NANKAN = ['浦和', '船橋', '大井', '川崎'];
 const IPAT_HOME = 'https://www.ipat.jra.go.jp/';
+const SPAT4_HOME = 'https://www.spat4.jp/keiba/pc';
 const CLAUDE_HOME = 'https://claude.ai/recents';
 const VIDEO_HOME = 'https://www.youtube.com/';
-const DEADLINE_BEFORE_POST_MS = 60 * 1000; // 即PATの締切＝発走1分前
 const AUTO_REFRESH_MS = 10 * 60 * 1000;
 const RESULT_WAIT_MS = 5 * 60 * 1000;   // 発走の5分後から結果を取りにいく
 const RESULT_RETRY_MS = 90 * 1000;      // 確定前なら90秒おきに取り直す
 const RESULT_MAX_TRY = 20;
-const NETKEIBA = 'https://race.netkeiba.com';
+const NETKEIBA = { jra: 'https://race.netkeiba.com', nar: 'https://nar.netkeiba.com' };
+// 知らせの音（初めから入っているもの）。[高さHz, 鳴り始め秒, 長さ秒]
+const TONES = {
+  pi: { label: 'ピッ', notes: [[880, 0, 0.18]] },
+  pipipi: { label: 'ピピピ', notes: [[1320, 0, 0.18], [1320, 0.22, 0.18], [1320, 0.44, 0.18]] },
+  chime: { label: 'ピンポン', notes: [[659, 0, 0.45], [523, 0.4, 0.6]] },
+  up: { label: '上がる3音', notes: [[523, 0, 0.2], [659, 0.18, 0.2], [784, 0.36, 0.4]] },
+  bell: { label: 'ベル', notes: [[1568, 0, 0.9], [2093, 0, 0.6]] },
+  low: { label: '低いブザー', notes: [[220, 0, 0.45]], type: 'square' },
+};
 const BABA = { '良': '良', '稍': '稍重', '重': '重', '不': '不良' };
 const SPEECH_TEXT = '{場}{R}レース、締切{分}分前です';
 
@@ -42,6 +59,11 @@ const DEFAULTS = {
   hiddenVenues: [],     // 一覧から外している競馬場
   layouts: [],          // 登録した配置
   results: { ymd: '', map: {} },
+  orgs: { jra: true, nar: false },           // 一覧に出すのは中央か地方か
+  dl: { jra: 1, nankan: 1, nar: 2 },         // 締切は発走の何分前か
+  sound: { s1: 'pi', s2: 'pipipi', volume: 0.6, file1: '', file2: '' },
+  votePane: 'ipat',
+  spat4Home: SPAT4_HOME,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -67,6 +89,10 @@ function loadState() {
   if (!Array.isArray(st.hiddenVenues)) st.hiddenVenues = [];
   if (!Array.isArray(st.layouts)) st.layouts = [];
   if (!st.results || typeof st.results !== 'object' || !st.results.map) st.results = { ymd: '', map: {} };
+  st.orgs = Object.assign({}, DEFAULTS.orgs, saved.orgs || {});
+  st.dl = Object.assign({}, DEFAULTS.dl, saved.dl || {});
+  st.sound = Object.assign({}, DEFAULTS.sound, saved.sound || {});
+  if (st.votePane !== 'spat4') st.votePane = 'ipat';
   st.alert1 = Number.isFinite(+st.alert1) ? +st.alert1 : 5;
   st.alert2 = Number.isFinite(+st.alert2) ? +st.alert2 : 2;
   return st;
@@ -119,7 +145,12 @@ function attachErrorBox(container, wv) {
     box.hidden = false;
   });
   wv.addEventListener('did-start-loading', () => { box.hidden = true; });
+  wv._err = box;
   return box;
+}
+function setViewOn(wv, on) {
+  wv.className = on ? 'on' : 'off';
+  if (wv._err) wv._err.classList.toggle('off', !on);
 }
 
 // ---------- 仕切りのドラッグ ----------
@@ -193,23 +224,46 @@ function todayYmd() {
 function ymdToInput(ymd) { return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`; }
 function inputToYmd(v) { return String(v || '').replace(/-/g, ''); }
 
+function orgOfVenue(venue) { return JRA_NAMES.includes(venue) ? 'jra' : 'nar'; }
+// 締切は発走の何分前か。中央（即PAT）・南関東・ほかの地方で違う
+function deadlineMin(x) {
+  const org = x.org || orgOfVenue(x.venue);
+  const v = org === 'jra' ? state.dl.jra : NANKAN.includes(x.venue) ? state.dl.nankan : state.dl.nar;
+  return clamp(Math.round(+v) || 0, 0, 30);
+}
 function buildRace(row, ymd) {
   const [h, m] = row.time.split(':').map(Number);
   const post = new Date(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8), h, m, 0, 0).getTime();
-  return {
+  const x = {
     id: row.id, venue: row.venue, r: row.r, name: row.name || '', time: row.time,
-    post, deadline: post - DEADLINE_BEFORE_POST_MS,
+    org: row.org || orgOfVenue(row.venue), post,
   };
+  x.deadline = post - deadlineMin(x) * 60000;
+  return x;
 }
-function rowsFromFetch(list) {
+function rowsFromFetch(list, org, names) {
+  const kind = org === 'nar' ? 'nar' : 'jra';
   const out = [];
   for (const x of list || []) {
     if (!x || !/^\d{12}$/.test(x.id) || !/^\d{2}:\d{2}$/.test(x.time)) continue;
-    const venue = VENUES[x.id.slice(4, 6)];
+    const code = x.id.slice(4, 6);
+    const venue = (names && names[code]) || VENUES[kind][code] || (kind === 'nar' ? `地方${code}` : '');
     if (!venue) continue;
-    out.push({ id: x.id, venue, r: parseInt(x.id.slice(10, 12), 10), time: x.time, name: x.name || '' });
+    out.push({ id: x.id, org: kind, venue, r: parseInt(x.id.slice(10, 12), 10), time: x.time, name: x.name || '' });
   }
   return out;
+}
+function rowOf(x) { return { id: x.id, org: x.org, venue: x.venue, r: x.r, time: x.time, name: x.name }; }
+function recomputeDeadlines() {
+  const now = Date.now();
+  for (const x of races) {
+    x.deadline = x.post - deadlineMin(x) * 60000;
+    const left = x.deadline - now;
+    x.fired1 = left <= warnMs();
+    x.fired2 = left <= dangerMs();
+  }
+  renderRaceRows();
+  tick();
 }
 function parseManual(text) {
   const rows = [], bad = [];
@@ -326,7 +380,7 @@ async function resultPump() {
   cand.resTry = (cand.resTry || 0) + 1;
   const ymd = raceYmd;
   try {
-    const r = await window.keiba.fetchResult(cand.id);
+    const r = await window.keiba.fetchResult(cand.id, cand.org);
     if (r && r.ok && ymd === raceYmd) {
       resultMap(ymd)[cand.id] = { top: r.top, pay: r.pay };
       save();
@@ -340,9 +394,10 @@ async function resultPump() {
 
 // ---- 出馬表・オッズ・結果を中央の枠で開く ----
 function openRacePage(kind, x) {
-  const url = kind === 'odds' ? `${NETKEIBA}/odds/index.html?race_id=${x.id}`
-    : kind === 'result' ? `${NETKEIBA}/race/result.html?race_id=${x.id}`
-      : `${NETKEIBA}/race/shutuba.html?race_id=${x.id}`;
+  const base = NETKEIBA[x.org === 'nar' ? 'nar' : 'jra'];
+  const url = kind === 'odds' ? `${base}/odds/index.html?race_id=${x.id}`
+    : kind === 'result' ? `${base}/race/result.html?race_id=${x.id}`
+      : `${base}/race/shutuba.html?race_id=${x.id}`;
   let t = state.tabs.find((tab) => tab.part === 'web');
   if (!t) {
     t = { id: newTabId(), label: '出馬表', url, part: 'web' };
@@ -478,26 +533,64 @@ function tick() {
   }
 }
 
+// ---- 知らせの音（初めから入っている音か、自分の音声ファイル） ----
 let audioCtx = null;
-function beep(kind) {
-  if (!state.beep) return;
+const customSound = {};   // 1 と 2 → { url, name }
+function soundVolume() { return clamp(Number.isFinite(+state.sound.volume) ? +state.sound.volume : 0.6, 0, 1); }
+function playTone(key) {
+  const tone = TONES[key] || TONES.pi;
+  let total = 0;
   try {
     audioCtx = audioCtx || new AudioContext();
-    const count = kind === 2 ? 3 : 1;
-    for (let i = 0; i < count; i++) {
-      const t0 = audioCtx.currentTime + i * 0.22;
+    const vol = Math.max(0.0002, soundVolume() * 0.5);
+    for (const [hz, at, len] of tone.notes) {
+      const t0 = audioCtx.currentTime + at;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = kind === 2 ? 1320 : 880;
+      osc.type = tone.type || 'sine';
+      osc.frequency.value = hz;
       gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.25, t0 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+      gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
       osc.connect(gain).connect(audioCtx.destination);
       osc.start(t0);
-      osc.stop(t0 + 0.2);
+      osc.stop(t0 + len + 0.02);
+      total = Math.max(total, at + len);
     }
   } catch (_e) { /* 音が出せなくても続ける */ }
+  return total;
+}
+// 鳴らし終わったら終わる約束を返す（読み上げをそのあとに続けるため）
+function playSound(kind) {
+  const choice = state.sound[kind === 2 ? 's2' : 's1'];
+  const custom = customSound[kind === 2 ? 2 : 1];
+  if (choice === 'file' && custom) {
+    return new Promise((resolve) => {
+      let done = false;
+      const end = () => { if (!done) { done = true; resolve(); } };
+      try {
+        const a = new Audio(custom.url);
+        a.volume = soundVolume();
+        a.addEventListener('ended', end);
+        a.addEventListener('error', end);
+        setTimeout(() => { try { a.pause(); } catch (_e) { /* そのまま */ } end(); }, 8000);   // 長い音は8秒で切る
+        const p = a.play();
+        if (p && p.catch) p.catch(end);
+      } catch (_e) { end(); }
+    });
+  }
+  const key = TONES[choice] ? choice : (kind === 2 ? 'pipipi' : 'pi');
+  const sec = playTone(key);
+  return new Promise((resolve) => setTimeout(resolve, Math.round(sec * 1000) + 150));
+}
+async function loadCustomSound(slot) {
+  try {
+    const r = await window.keiba.soundLoad(slot);
+    if (!r || !r.ok) { delete customSound[slot]; return false; }
+    if (customSound[slot]) URL.revokeObjectURL(customSound[slot].url);
+    customSound[slot] = { url: URL.createObjectURL(new Blob([r.data], { type: r.mime })), name: state.sound[`file${slot}`] || '' };
+    return true;
+  } catch (_e) { return false; }
 }
 
 // ---- 読み上げ ----
@@ -527,10 +620,9 @@ function speak(text) {
   } catch (_e) { return false; }
 }
 function alertRace(x, kind) {
-  beep(kind);
-  if (!state.speak) return;
   const min = kind === 2 ? state.alert2 : state.alert1;
-  setTimeout(() => speak(speechText(x, min)), state.beep ? (kind === 2 ? 800 : 350) : 0);
+  const sound = state.beep ? playSound(kind) : Promise.resolve();
+  sound.then(() => { if (state.speak) speak(speechText(x, min)); });
 }
 
 let loading = false;
@@ -543,29 +635,53 @@ async function loadRaces(ymd, opts) {
     msg.textContent = '手入力の時刻で固定しています（「手入力」→「自動取得に戻す」で解除）。';
     return;
   }
+  const kinds = ['jra', 'nar'].filter((k) => state.orgs[k]);
+  if (!kinds.length) {
+    venueInfo = {};
+    setRaces([], ymd);
+    msg.textContent = '「中央」か「地方」のどちらかにチェックを入れてください。';
+    return;
+  }
   if (loading) return;
   loading = true;
   lastTryAt = Date.now();
   if (!o.quiet) msg.textContent = '発走時刻を取得しています…';
   try {
-    const res = await window.keiba.fetchRaces(ymd);
-    const rows = res && res.ok ? rowsFromFetch(res.rows) : [];
+    const got = await Promise.all(kinds.map((k) => window.keiba.fetchRaces(ymd, k)
+      .catch((err) => ({ ok: false, error: String((err && err.message) || err) }))));
     if (inputToYmd($('date').value) !== ymd) return; // 待っている間に日付を変えた
-    if (rows.length) {
-      venueInfo = {};
-      for (const v of (res.venues || [])) {
-        const name = VENUES[v.code];
-        if (name) venueInfo[name] = { weather: v.weather || '', turf: v.turf || '', dirt: v.dirt || '' };
+    const rows = [];
+    const info = {};
+    const failed = [];
+    kinds.forEach((k, i) => {
+      const res = got[i];
+      const label = k === 'jra' ? '中央' : '地方';
+      if (res && res.ok) {
+        const names = {};
+        for (const v of (res.venues || [])) {
+          const name = v.name || VENUES[k][v.code];
+          if (!name) continue;
+          names[v.code] = name;
+          info[name] = { weather: v.weather || '', turf: v.turf || '', dirt: v.dirt || '' };
+        }
+        rows.push(...rowsFromFetch(res.rows, k, names));
+      } else {
+        failed.push(`${label}（${(res && res.error) || '不明'}）`);
+        // 取れなかったほうは、前に取った時刻を残す
+        if (raceYmd === ymd) {
+          for (const x of races.filter((r) => r.org === k)) rows.push(rowOf(x));
+          for (const [name, v] of Object.entries(venueInfo)) if (orgOfVenue(name) === k) info[name] = v;
+        }
       }
-      setRaces(rows, ymd);
-      msg.textContent = '';
-    } else if (raceYmd === ymd && races.length) {
-      msg.textContent = '発走時刻を取り直せませんでした。前に取った時刻のまま表示しています。';
+    });
+    venueInfo = info;
+    setRaces(rows, ymd);
+    if (failed.length) {
+      msg.textContent = `発走時刻を取得できませんでした：${failed.join('、')}。「更新」をもう一度押すか、「手入力」を使ってください。`;
+    } else if (!rows.length) {
+      msg.textContent = 'この日のレースが見つかりませんでした。開催日か、「中央」「地方」のチェックを確かめてください。';
     } else {
-      setRaces([], ymd);
-      msg.textContent = res && res.ok
-        ? 'この日のレースが見つかりませんでした。開催日か確かめるか、「手入力」を使ってください。'
-        : `発走時刻を取得できませんでした（${(res && res.error) || '不明'}）。「更新」をもう一度押すか、「手入力」を使ってください。`;
+      msg.textContent = '';
     }
   } catch (err) {
     msg.textContent = `発走時刻を取得できませんでした（${err && err.message ? err.message : err}）。`;
@@ -582,6 +698,10 @@ function setupRaces() {
     if (/^\d{8}$/.test(ymd)) loadRaces(ymd);
   });
   $('btnRefresh').addEventListener('click', () => loadRaces(inputToYmd(date.value)));
+  for (const [id, k] of [['orgJra', 'jra'], ['orgNar', 'nar']]) {
+    $(id).checked = !!state.orgs[k];
+    $(id).addEventListener('change', (e) => { state.orgs[k] = e.target.checked; save(); loadRaces(inputToYmd(date.value)); });
+  }
 
   // 手入力
   const editor = $('editor');
@@ -723,7 +843,7 @@ function activateTab(id) {
   state.activeTab = id;
   save();
   const wv = ensureTabView(t);
-  for (const [tid, v] of tabViews) v.className = tid === id ? 'on' : 'off';
+  for (const [tid, v] of tabViews) setViewOn(v, tid === id);
   $('cUrl').value = safe(wv, (w) => w.getURL()) || t.url || '';
   renderTabs();
 }
@@ -876,25 +996,53 @@ function setupVideo() {
   applyFold();
 }
 
-// ---------- 右下：即PAT ----------
+// ---------- 右：投票（即PAT／SPAT4） ----------
+// どちらも persist: を付けない保存領域なので、番号やログイン状態はアプリを閉じると消える
+const VOTE = {
+  ipat: { get home() { return IPAT_HOME; }, part: 'ipat' },
+  spat4: { get home() { return normalizeUrl(state.spat4Home) || SPAT4_HOME; }, part: 'spat4' },
+};
+const voteViews = {};
 let ipatView = null;
+function curVote() { return voteViews[state.votePane]; }
+function showVote(key) {
+  const k = VOTE[key] ? key : 'ipat';
+  state.votePane = k;
+  save();
+  if (!voteViews[k]) {
+    const wv = makeWebview(VOTE[k].part, VOTE[k].home);
+    $('iViews').appendChild(wv);
+    attachErrorBox($('iViews'), wv);
+    wv.addEventListener('dom-ready', () => safe(wv, (w) => w.setZoomFactor(state.zoom.ipat)));
+    voteViews[k] = wv;
+    if (k === 'ipat') ipatView = wv;
+  }
+  for (const [name, wv] of Object.entries(voteViews)) setViewOn(wv, name === k);
+  $('vpIpat').setAttribute('aria-pressed', k === 'ipat' ? 'true' : 'false');
+  $('vpSpat').setAttribute('aria-pressed', k === 'spat4' ? 'true' : 'false');
+  // IDの保存と入力は即PATだけ
+  $('iFill').hidden = k !== 'ipat';
+  $('iCred').hidden = k !== 'ipat';
+  if (k !== 'ipat') {
+    $('credPanel').hidden = true;
+    $('iMsg').textContent = 'ログイン情報は保存しません（閉じると消えます）';
+  }
+}
 function setupIpat() {
-  // partition 'ipat' は persist: を付けていないので、番号やログイン状態はアプリを閉じると消える
-  ipatView = makeWebview('ipat', IPAT_HOME);
-  ipatView.className = 'on';
-  $('iViews').appendChild(ipatView);
-  attachErrorBox($('iViews'), ipatView);
-  ipatView.addEventListener('dom-ready', () => safe(ipatView, (w) => w.setZoomFactor(state.zoom.ipat)));
+  $('vpIpat').addEventListener('click', () => { showVote('ipat'); refreshCredMsg(); });
+  $('vpSpat').addEventListener('click', () => showVote('spat4'));
   $('iHome').addEventListener('click', () => {
-    if (ipatView._ready) safe(ipatView, (w) => w.loadURL(IPAT_HOME));
-    else ipatView.setAttribute('src', IPAT_HOME);
+    const wv = curVote();
+    const home = VOTE[state.votePane].home;
+    if (wv && wv._ready) safe(wv, (w) => w.loadURL(home));
+    else if (wv) wv.setAttribute('src', home);
   });
-  $('iBack').addEventListener('click', () => safe(ipatView, (w) => w.canGoBack() && w.goBack()));
-  $('iReload').addEventListener('click', () => safe(ipatView, (w) => w.reload()));
+  $('iBack').addEventListener('click', () => safe(curVote(), (w) => w.canGoBack() && w.goBack()));
+  $('iReload').addEventListener('click', () => safe(curVote(), (w) => w.reload()));
   const zoom = (delta) => {
     state.zoom.ipat = clamp(Math.round((state.zoom.ipat + delta) * 10) / 10, 0.5, 2);
     save();
-    safe(ipatView, (w) => w.setZoomFactor(state.zoom.ipat));
+    for (const wv of Object.values(voteViews)) safe(wv, (w) => w.setZoomFactor(state.zoom.ipat));
   };
   $('iZoomOut').addEventListener('click', () => zoom(-0.1));
   $('iZoomIn').addEventListener('click', () => zoom(0.1));
@@ -906,7 +1054,7 @@ function setupIpat() {
     const st = await window.keiba.credStatus();
     const has = st.items.length > 0;
     $('iFill').disabled = !has;
-    iMsg(has ? '暗証番号は保存しません' : '「IDの設定」でIDを保存できます（暗証番号は保存しません）');
+    if (state.votePane === 'ipat') iMsg(has ? '暗証番号は保存しません' : '「IDの設定」でIDを保存できます（暗証番号は保存しません）');
     $('crMsg').textContent = !st.available
       ? 'このPCでは暗号化が使えないため、保存できません。'
       : has ? `保存済み：${st.items.join('・')}` : '保存している番号はありません。';
@@ -942,8 +1090,11 @@ function setupIpat() {
       }[res.reason] || '入力できませんでした');
     }
   });
+  refreshCredMsg = refreshCred;
+  showVote(state.votePane);
   refreshCred();
 }
+let refreshCredMsg = () => {};
 
 // ---------- 版と自動更新の表示 ----------
 async function setupUpdate() {
@@ -1073,7 +1224,87 @@ function setupSettings() {
   $('setA2').addEventListener('change', readAlerts);
 
   $('chkBeep').checked = !!state.beep;
-  $('chkBeep').addEventListener('change', (e) => { state.beep = e.target.checked; save(); if (state.beep) beep(1); });
+  $('chkBeep').addEventListener('change', (e) => { state.beep = e.target.checked; save(); if (state.beep) playSound(1); });
+
+  // 知らせの音：初めからある音か、自分のファイル
+  let pickSlot = 1;
+  const showSound = () => {
+    for (const n of [1, 2]) {
+      const sel = $(`snd${n}`);
+      if (!sel.options.length) {
+        for (const [key, t] of Object.entries(TONES)) {
+          const o = document.createElement('option');
+          o.value = key;
+          o.textContent = t.label;
+          sel.appendChild(o);
+        }
+        const o = document.createElement('option');
+        o.value = 'file';
+        o.textContent = '自分のファイル…';
+        sel.appendChild(o);
+      }
+      const v = state.sound[`s${n}`];
+      sel.value = v === 'file' || TONES[v] ? v : (n === 2 ? 'pipipi' : 'pi');
+      const isFile = sel.value === 'file';
+      $(`snd${n}Pick`).hidden = !isFile;
+      $(`snd${n}Name`).textContent = !isFile ? ''
+        : customSound[n] ? `${n}回目のファイル：${state.sound[`file${n}`] || '（名前なし）'}` : `${n}回目のファイルがまだありません。「ファイルを選ぶ」で選んでください。`;
+    }
+    $('sndVol').value = soundVolume();
+    $('sndVolV').textContent = `${Math.round(soundVolume() * 100)}%`;
+  };
+  const pickFile = (n) => { pickSlot = n; $('sndFile').value = ''; $('sndFile').click(); };
+  for (const n of [1, 2]) {
+    $(`snd${n}`).addEventListener('change', (e) => {
+      state.sound[`s${n}`] = e.target.value;
+      save();
+      $('sndMsg').textContent = '';
+      showSound();
+      if (e.target.value === 'file' && !customSound[n]) pickFile(n);
+      else playSound(n);
+    });
+    $(`snd${n}Test`).addEventListener('click', () => playSound(n));
+    $(`snd${n}Pick`).addEventListener('click', () => pickFile(n));
+  }
+  $('sndFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const n = pickSlot;
+    if (file.size > 8 * 1024 * 1024) { $('sndMsg').textContent = 'ファイルが大きすぎます（8MBまで）。'; return; }
+    try {
+      const res = await window.keiba.soundSave(n, file.name, new Uint8Array(await file.arrayBuffer()));
+      if (!res || !res.ok) { $('sndMsg').textContent = (res && res.error) || '保存できませんでした。'; return; }
+      state.sound[`file${n}`] = file.name.slice(0, 60);
+      state.sound[`s${n}`] = 'file';
+      save();
+      await loadCustomSound(n);
+      $('sndMsg').textContent = '';
+      showSound();
+      playSound(n);
+    } catch (_e) {
+      $('sndMsg').textContent = 'ファイルを読めませんでした。';
+    }
+  });
+  $('sndVol').addEventListener('input', (e) => { state.sound.volume = +e.target.value; save(); showSound(); });
+  $('sndVol').addEventListener('change', () => playSound(1));
+
+  // SPAT4の最初の画面のアドレス（開けなかったときに直せるように）
+  $('spatHome').addEventListener('change', (e) => {
+    state.spat4Home = normalizeUrl(e.target.value) || SPAT4_HOME;
+    save();
+    e.target.value = state.spat4Home;
+  });
+
+  // 締切の時刻（発走の何分前か）
+  const showDl = () => { $('dlJra').value = state.dl.jra; $('dlNankan').value = state.dl.nankan; $('dlNar').value = state.dl.nar; };
+  for (const [id, key] of [['dlJra', 'jra'], ['dlNankan', 'nankan'], ['dlNar', 'nar']]) {
+    $(id).addEventListener('change', (e) => {
+      state.dl[key] = clamp(Math.round(+e.target.value) || 0, 0, 30);
+      save();
+      showDl();
+      recomputeDeadlines();
+    });
+  }
   $('chkSpeak').checked = !!state.speak;
   $('chkSpeak').addEventListener('change', (e) => { state.speak = e.target.checked; save(); });
   $('chkHide').checked = !!state.hideDone;
@@ -1125,6 +1356,9 @@ function setupSettings() {
 
   $('btnSettings').addEventListener('click', () => {
     showAlerts();
+    showSound();
+    showDl();
+    $('spatHome').value = normalizeUrl(state.spat4Home) || SPAT4_HOME;
     showSpeech();
     renderVoices();
     renderLayoutList();
@@ -1145,8 +1379,9 @@ function init() {
   setupSettings();
   setupRaces();
   setupUpdate();
+  for (const n of [1, 2]) if (state.sound[`file${n}`]) loadCustomSound(n);
 }
 window.addEventListener('DOMContentLoaded', init);
 
 // テスト用（画面の外からは使わない）
-window.__kw = { parseManual, rowsFromFetch, fmtRemain, raceStatus, buildRace, normalizeUrl, isLoginLike, speechText, state };
+window.__kw = { parseManual, rowsFromFetch, fmtRemain, raceStatus, buildRace, normalizeUrl, isLoginLike, speechText, playSound, customSound, state };

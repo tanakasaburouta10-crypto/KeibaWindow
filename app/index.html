@@ -37,6 +37,8 @@
           <span id="clock">--:--:--</span>
           <span class="muted">PCの時計</span>
           <span class="grow"></span>
+          <label class="org" title="中央競馬のレースを一覧に出す"><input type="checkbox" id="orgJra"> 中央</label>
+          <label class="org" title="地方競馬のレースを一覧に出す"><input type="checkbox" id="orgNar"> 地方</label>
           <input type="date" id="date" title="開催日">
           <button id="btnRefresh" title="発走時刻を取り直す">更新</button>
           <button id="btnEdit" title="発走時刻を手で入力する">手入力</button>
@@ -71,13 +73,42 @@
           <div class="slabel">締切の知らせ</div>
           <div class="row">
             <label>1回目 <input type="number" id="setA1" min="0" max="60" step="1"> 分前</label>
-            <label>2回目 <input type="number" id="setA2" min="0" max="60" step="1"> 分前</label>
-            <span class="muted small">0にすると知らせません</span>
+            <label for="snd1">音</label><select id="snd1"></select>
+            <button id="snd1Test">試しに鳴らす</button>
+            <button id="snd1Pick" hidden>ファイルを選ぶ</button>
           </div>
+          <div id="snd1Name" class="muted small"></div>
+          <div class="row">
+            <label>2回目 <input type="number" id="setA2" min="0" max="60" step="1"> 分前</label>
+            <label for="snd2">音</label><select id="snd2"></select>
+            <button id="snd2Test">試しに鳴らす</button>
+            <button id="snd2Pick" hidden>ファイルを選ぶ</button>
+          </div>
+          <div id="snd2Name" class="muted small"></div>
+          <div class="muted small">0分前にすると、その回は知らせません。「自分のファイル」を選ぶと、PCの音声ファイル（mp3・wavなど、8MBまで）を鳴らせます。</div>
           <div class="row">
             <label><input type="checkbox" id="chkBeep"> 音を鳴らす</label>
+            <label for="sndVol">音の大きさ</label><input type="range" id="sndVol" min="0" max="1" step="0.05"><span id="sndVolV" class="muted small num"></span>
             <label><input type="checkbox" id="chkSpeak"> 声で読み上げる</label>
           </div>
+          <div id="sndMsg" class="msg"></div>
+          <input type="file" id="sndFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm" hidden>
+        </div>
+
+        <div class="sgroup">
+          <div class="slabel">締切の時刻（発走の何分前か）</div>
+          <div class="row">
+            <label>中央 <input type="number" id="dlJra" min="0" max="30" step="1"> 分前</label>
+            <label>南関東 <input type="number" id="dlNankan" min="0" max="30" step="1"> 分前</label>
+            <label>ほかの地方 <input type="number" id="dlNar" min="0" max="30" step="1"> 分前</label>
+          </div>
+          <div class="muted small">初めの値は、即PAT（中央）が1分前、SPAT4が南関東1分前・ほかの地方2分前です。投票先に合わせて変えられます。</div>
+        </div>
+
+        <div class="sgroup">
+          <div class="slabel">投票の枠</div>
+          <div class="row"><label for="spatHome">SPAT4の最初の画面</label><input id="spatHome" class="grow" spellcheck="false"></div>
+          <div class="muted small">「SPAT4」を押したときに開くアドレスです。開けないときは、いつものSPAT4のログイン画面のアドレスを貼ってください。</div>
         </div>
 
         <div class="sgroup">
@@ -147,12 +178,14 @@
 
   <div class="vsplit" id="split2" title="ドラッグで幅を変える"></div>
 
-  <!-- 右：即PAT -->
+  <!-- 右：投票（即PAT／SPAT4） -->
   <section id="right">
     <div id="ipat" class="pane">
       <div class="toolbar">
-        <span class="ptitle">即PAT</span>
-        <button id="iHome" title="即PATの最初の画面へ">最初の画面</button>
+        <span class="ptitle">投票</span>
+        <button id="vpIpat" class="seg" title="中央競馬の投票（即PAT）">即PAT</button>
+        <button id="vpSpat" class="seg" title="地方競馬の投票（SPAT4）">SPAT4</button>
+        <button id="iHome" title="最初の画面へ">最初の画面</button>
         <button id="iBack" title="戻る">←</button>
         <button id="iReload" title="読み込み直す">⟳</button>
         <button id="iFill" class="primary" title="保存したIDを入力欄に入れる（暗証番号は入れません。ログインボタンも押しません）">IDを入力</button>

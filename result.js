@@ -21,7 +21,7 @@ module.exports = `(() => {
     if (/^[123]$/.test(rank) && /^\\d{1,2}$/.test(num)) top.push({ rank: +rank, num: +num, name: clean(c[iName].textContent) });
   }
   top.sort((a, b) => a.rank - b.rank);
-  const KINDS = { '単勝': 1, '複勝': 1, '枠連': 2, '馬連': 2, 'ワイド': 2, '馬単': 2, '3連複': 3, '3連単': 3 };
+  const KINDS = { '単勝': 1, '複勝': 1, '枠連': 2, '枠単': 2, '馬連': 2, 'ワイド': 2, '馬単': 2, '3連複': 3, '3連単': 3 };
   const numbersOf = (td) => {
     const leaves = [...td.querySelectorAll('*')].filter((e) => !e.children.length).map((e) => clean(e.textContent)).filter((s) => /^\\d{1,2}$/.test(s));
     if (leaves.length) return leaves.map(Number);
@@ -31,7 +31,7 @@ module.exports = `(() => {
   for (const tr of document.querySelectorAll('tr')) {
     const th = tr.querySelector('th');
     if (!th) continue;
-    const kind = clean(th.textContent).replace('３', '3');
+    const kind = clean(th.textContent).replace('３', '3').replace('三連', '3連').replace('馬複', '馬連').replace('枠複', '枠連');
     if (!(kind in KINDS) || pay[kind]) continue;
     const tds = tr.querySelectorAll('td');
     if (tds.length < 2) continue;

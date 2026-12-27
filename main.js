@@ -20,7 +20,7 @@ if (!app.requestSingleInstanceLock()) {
 let win = null;
 
 // 画面で使う保存領域。'ipat' は persist: を付けない＝メモリ上だけで、閉じると消える。
-const PARTITIONS = ['persist:claude', 'persist:web', 'persist:video', 'ipat', 'persist:fetch'];
+const PARTITIONS = ['persist:claude', 'persist:web', 'persist:video', 'ipat', 'spat4', 'persist:fetch'];
 const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'clipboard-read']);
 
 function setupSessions() {
@@ -110,28 +110,50 @@ function scrape(url, script) {
   return p;
 }
 
-ipcMain.handle('races:fetch', async (_e, ymd) => {
+const NETKEIBA = { jra: 'https://race.netkeiba.com', nar: 'https://nar.netkeiba.com' };
+const orgOf = (org) => (org === 'nar' ? 'nar' : 'jra');
+
+ipcMain.handle('races:fetch', async (_e, ymd, org) => {
   if (!/^\d{8}$/.test(String(ymd))) return { ok: false, error: '日付の形が正しくありません' };
+  const kind = orgOf(org);
   try {
-    let out;
-    if (process.env.KEIBA_TEST_RACES) out = JSON.parse(fs.readFileSync(process.env.KEIBA_TEST_RACES, 'utf8'));
-    else out = await scrape(`https://race.netkeiba.com/top/race_list_sub.html?kaisai_date=${ymd}`, EXTRACT);
-    const rows = Array.isArray(out) ? out : (out && Array.isArray(out.rows) ? out.rows : []);
-    const venues = out && Array.isArray(out.venues) ? out.venues : [];
-    return { ok: true, rows, venues };
+    const testFile = kind === 'nar' ? process.env.KEIBA_TEST_RACES_NAR : process.env.KEIBA_TEST_RACES;
+    if (process.env.KEIBA_TEST) {
+      const out = testFile ? JSON.parse(fs.readFileSync(testFile, 'utf8')) : { rows: [], venues: [] };
+      return { ok: true, rows: Array.isArray(out) ? out : out.rows || [], venues: out.venues || [] };
+    }
+    const base = `${NETKEIBA[kind]}/top/race_list_sub.html`;
+    const first = await scrape(`${base}?kaisai_date=${ymd}`, EXTRACT);
+    const rows = [...((first && first.rows) || [])];
+    const venues = [...((first && first.venues) || [])];
+    // 地方は競馬場ごとにページが分かれている。残りの競馬場を1つずつ読む
+    const done = new Set(venues.map((v) => v.code));
+    for (const kid of ((first && first.tabs) || [])) {
+      if (!/^\d{10}$/.test(kid) || kid.slice(6) !== String(ymd).slice(4)) continue;
+      const code = kid.slice(4, 6);
+      if (done.has(code)) continue;
+      done.add(code);
+      try {
+        const more = await scrape(`${base}?kaisai_id=${kid}&kaisai_date=${ymd}`, EXTRACT);
+        rows.push(...((more && more.rows) || []));
+        venues.push(...((more && more.venues) || []));
+      } catch (_err) { /* この競馬場は次の回に取り直す */ }
+    }
+    const seen = new Set();
+    return { ok: true, rows: rows.filter((r) => r && !seen.has(r.id) && seen.add(r.id)), venues };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
   }
 });
 
-ipcMain.handle('result:fetch', async (_e, id) => {
+ipcMain.handle('result:fetch', async (_e, id, org) => {
   if (!/^\d{12}$/.test(String(id))) return { ok: false, reason: 'badid' };
   try {
-    if (process.env.KEIBA_TEST_RESULTS) {
-      const all = JSON.parse(fs.readFileSync(process.env.KEIBA_TEST_RESULTS, 'utf8'));
+    if (process.env.KEIBA_TEST) {
+      const all = process.env.KEIBA_TEST_RESULTS ? JSON.parse(fs.readFileSync(process.env.KEIBA_TEST_RESULTS, 'utf8')) : {};
       return all[id] || { ok: false, reason: 'notyet' };
     }
-    const out = await scrape(`https://race.netkeiba.com/race/result.html?race_id=${id}`, RESULT_EXTRACT);
+    const out = await scrape(`${NETKEIBA[orgOf(org)]}/race/result.html?race_id=${id}`, RESULT_EXTRACT);
     return out && out.ok ? { ok: true, top: out.top, pay: out.pay } : { ok: false, reason: (out && out.reason) || 'notyet' };
   } catch (err) {
     return { ok: false, reason: 'error' };
@@ -225,6 +247,54 @@ ipcMain.handle('cred:fill', async (e, wcId) => {
   }
   if (!filled.size) return { ok: false, reason };
   return { ok: true, filled: [...filled].map((k) => CRED_LABEL[k]), pin };
+});
+
+// ---- 知らせの音に使う、自分の音声ファイル（1回目用・2回目用） ----
+const SOUND_EXT = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac', '.flac': 'audio/flac', '.webm': 'audio/webm',
+};
+const soundDir = () => path.join(app.getPath('userData'), 'sounds');
+const soundSlot = (v) => (Number(v) === 2 ? 2 : Number(v) === 1 ? 1 : 0);
+function soundFile(slot) {
+  try { return fs.readdirSync(soundDir()).find((n) => n.startsWith(`alert${slot}.`)) || null; } catch (_err) { return null; }
+}
+ipcMain.handle('sound:save', (e, slot, name, bytes) => {
+  const n = soundSlot(slot);
+  if (!fromOurWindow(e) || !n) return { ok: false, error: '保存できません。' };
+  const ext = path.extname(String(name || '')).toLowerCase();
+  if (!SOUND_EXT[ext]) return { ok: false, error: '使えるのは mp3・wav・ogg・m4a・aac・flac・webm の音声ファイルです。' };
+  let buf;
+  try { buf = Buffer.from(bytes); } catch (_err) { return { ok: false, error: 'ファイルを読めませんでした。' }; }
+  if (!buf.length) return { ok: false, error: 'ファイルが空です。' };
+  if (buf.length > 8 * 1024 * 1024) return { ok: false, error: 'ファイルが大きすぎます（8MBまで）。' };
+  try {
+    fs.mkdirSync(soundDir(), { recursive: true });
+    const old = soundFile(n);
+    if (old) fs.unlinkSync(path.join(soundDir(), old));
+    fs.writeFileSync(path.join(soundDir(), `alert${n}${ext}`), buf);
+    return { ok: true };
+  } catch (_err) {
+    return { ok: false, error: '保存に失敗しました。' };
+  }
+});
+ipcMain.handle('sound:load', (e, slot) => {
+  const n = soundSlot(slot);
+  if (!fromOurWindow(e) || !n) return { ok: false };
+  const file = soundFile(n);
+  if (!file) return { ok: false };
+  try {
+    return { ok: true, mime: SOUND_EXT[path.extname(file).toLowerCase()] || 'audio/mpeg', data: fs.readFileSync(path.join(soundDir(), file)) };
+  } catch (_err) {
+    return { ok: false };
+  }
+});
+ipcMain.handle('sound:clear', (e, slot) => {
+  const n = soundSlot(slot);
+  if (!fromOurWindow(e) || !n) return { ok: false };
+  const file = soundFile(n);
+  try { if (file) fs.unlinkSync(path.join(soundDir(), file)); } catch (_err) { /* 無ければそれでよい */ }
+  return { ok: true };
 });
 
 // ---- 自動更新 ----

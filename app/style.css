@@ -88,7 +88,9 @@ input[type="date"] { color-scheme: dark; }
   background: #3a1a1c; border: 1px solid var(--red); border-radius: 6px;
   padding: 8px 10px; white-space: pre-wrap;
 }
-.views .err[hidden] { display: none; }
+.views .err[hidden], .views .err.off { display: none; }
+.seg[aria-pressed="true"] { border-color: var(--accent); background: #1d2a3d; }
+.org { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; white-space: nowrap; }
 
 /* ---- 左の列 ---- */
 #left {
@@ -192,7 +194,8 @@ input[type="date"] { color-scheme: dark; }
 .sgroup { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
 .sgroup .slabel { font-weight: 600; }
 .sgroup label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.sgroup input[type="number"] { width: 56px; }
+.sgroup input[type="number"] { width: 52px; }
+.sgroup select { max-width: 170px; }
 .sgroup input[type="range"] { width: 90px; padding: 0; }
 .sgroup .num { min-width: 26px; }
 .lolist { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }

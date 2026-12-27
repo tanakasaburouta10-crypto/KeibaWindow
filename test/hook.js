@@ -73,6 +73,54 @@ module.exports = (getWin) => {
       return o;
     })()`);
     fs.writeFileSync(path.join(out, 'feat.json'), JSON.stringify(feat, null, 1));
+    // 0.5.0 で足した機能の確認（地方競馬、締切の時刻、投票の枠の切り替え、自分の音）
+    const nar = await js(`(async () => {
+      const o = {};
+      const wait = (ms) => new Promise(r => setTimeout(r, ms));
+      const rowsText = () => [...document.querySelectorAll('#raceList .race')].map(e => e.querySelector('.who').innerText + ' ' + e.querySelector('.post span').innerText.replace(/\\s+/g, ' '));
+      document.getElementById('orgNar').click();
+      await wait(900);
+      o.rows = rowsText();
+      o.venueBar = [...document.querySelectorAll('#venueBar .chip')].map(b => b.innerText.replace(/\\s+/g, ' '));
+      o.msg = document.getElementById('raceMsg').innerText;
+      const d = document.getElementById('dlNar'); d.value = '4'; d.dispatchEvent(new Event('change'));
+      await wait(400);
+      o.rowsAfterDl = rowsText().filter(t => /高知|大井/.test(t));
+      const kochi = [...document.querySelectorAll('#raceList .race')].find(e => e.innerText.includes('高知'));
+      kochi.querySelector('.post button').click();
+      await wait(300);
+      o.narTab = window.__kw.state.tabs.filter(t => t.part === 'web').map(t => t.url);
+      document.getElementById('vpSpat').click();
+      await wait(400);
+      o.vote = [...document.querySelectorAll('#iViews webview')].map(w => w.getAttribute('partition') + ' ' + w.getAttribute('src') + ' ' + w.className);
+      o.spat = [document.getElementById('iFill').hidden, document.getElementById('iCred').hidden, document.getElementById('iMsg').innerText, document.getElementById('vpSpat').getAttribute('aria-pressed')];
+      document.getElementById('vpIpat').click();
+      await wait(300);
+      o.ipat = [document.getElementById('iFill').hidden, document.getElementById('iMsg').innerText, [...document.querySelectorAll('#iViews webview')].map(w => w.className).join(',')];
+      // 自分の音：短いWAVを作って保存・読み込み・消去
+      const n = 800, buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
+      const str = (off, t) => [...t].forEach((c, i) => dv.setUint8(off + i, c.charCodeAt(0)));
+      str(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+      dv.setUint32(24, 8000, true); dv.setUint32(28, 16000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); str(36, 'data'); dv.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.round(Math.sin(i / 3) * 8000), true);
+      o.soundBad = await window.keiba.soundSave(1, 'だめ.exe', new Uint8Array([1, 2, 3]));
+      o.soundSave = await window.keiba.soundSave(1, 'テスト音.wav', new Uint8Array(buf));
+      const l = await window.keiba.soundLoad(1);
+      o.soundLoad = { ok: l.ok, mime: l.mime, len: l.data ? l.data.length : 0 };
+      // 画面から選んだときの流れ
+      const dt = new DataTransfer(); dt.items.add(new File([buf], '選んだ音.wav', { type: 'audio/wav' }));
+      const fi = document.getElementById('sndFile');
+      document.getElementById('snd2').value = 'file'; document.getElementById('snd2').dispatchEvent(new Event('change'));
+      fi.files = dt.files; fi.dispatchEvent(new Event('change'));
+      await wait(800);
+      o.pick = [window.__kw.state.sound.s2, window.__kw.state.sound.file2, !!window.__kw.customSound[2], document.getElementById('snd2Name').innerText, document.getElementById('sndMsg').innerText];
+      window.__kw.state.sound.s1 = 'chime';
+      const t0 = Date.now(); await window.__kw.playSound(1); o.toneMs = Date.now() - t0;
+      o.soundClear = [await window.keiba.soundClear(1), await window.keiba.soundClear(2), (await window.keiba.soundLoad(1)).ok];
+      o.sndOptions = [...document.getElementById('snd1').options].map(x => x.textContent);
+      return o;
+    })()`);
+    fs.writeFileSync(path.join(out, 'nar.json'), JSON.stringify(nar, null, 1));
     await shot('shot-settings.png');
     await js(`(async () => { document.getElementById('setClose').click(); const sel = document.getElementById('layoutSel'); sel.value = '1'; sel.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 500)); })()`);
     await shot('shot-layout-video.png');

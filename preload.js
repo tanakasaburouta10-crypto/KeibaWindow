@@ -2,8 +2,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('keiba', {
-  fetchRaces: (ymd) => ipcRenderer.invoke('races:fetch', ymd),
-  fetchResult: (raceId) => ipcRenderer.invoke('result:fetch', raceId),
+  fetchRaces: (ymd, org) => ipcRenderer.invoke('races:fetch', ymd, org),
+  fetchResult: (raceId, org) => ipcRenderer.invoke('result:fetch', raceId, org),
+  soundSave: (slot, name, bytes) => ipcRenderer.invoke('sound:save', slot, name, bytes),
+  soundLoad: (slot) => ipcRenderer.invoke('sound:load', slot),
+  soundClear: (slot) => ipcRenderer.invoke('sound:clear', slot),
   openExternal: (url) => ipcRenderer.invoke('open:external', url),
   credStatus: () => ipcRenderer.invoke('cred:status'),
   credSave: (v) => ipcRenderer.invoke('cred:save', v),

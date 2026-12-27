@@ -1,5 +1,5 @@
 'use strict';
-// netkeibaの開催一覧のページから、レースのIDと発走時刻、競馬場ごとの天気と馬場を取り出すスクリプト（ページの中で実行する）
+// netkeibaの開催一覧のページ（中央・地方）から、レースのIDと発走時刻、競馬場ごとの天気と馬場を取り出すスクリプト（ページの中で実行する）
 module.exports = `(() => {
   const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
   let lis = [...document.querySelectorAll('li.RaceList_DataItem')];
@@ -34,12 +34,17 @@ module.exports = `(() => {
     seenV.add(code);
     const text = clean(dt.innerText || dt.textContent);
     const img = dt.querySelector('img[alt]');
+    const pm = text.match(/\\d+\\s*回\\s*(\\S+?)\\s*\\d+\\s*日目/);
     venues.push({
       code,
+      name: pm ? pm[1] : '',
       weather: img ? clean(img.getAttribute('alt')) : '',
       turf: (text.match(/芝[^:：]*[:：]\\s*([良稍重不])/) || [])[1] || '',
       dirt: (text.match(/ダ[^:：]*[:：]\\s*([良稍重不])/) || [])[1] || '',
     });
   }
-  return { rows, venues };
+  // 地方のページは競馬場ごとに分かれているので、ほかの競馬場の番号も返す
+  const tabs = [...new Set([...document.querySelectorAll('a[href*="kaisai_id="]')]
+    .map((a) => ((a.getAttribute('href') || '').match(/kaisai_id=(\\d{10})/) || [])[1]).filter(Boolean))];
+  return { rows, venues, tabs };
 })()`;
