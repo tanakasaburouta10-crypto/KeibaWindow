@@ -1020,17 +1020,11 @@ function showVote(key) {
   for (const [name, wv] of Object.entries(voteViews)) setViewOn(wv, name === k);
   $('vpIpat').setAttribute('aria-pressed', k === 'ipat' ? 'true' : 'false');
   $('vpSpat').setAttribute('aria-pressed', k === 'spat4' ? 'true' : 'false');
-  // IDの保存と入力は即PATだけ
-  $('iFill').hidden = k !== 'ipat';
-  $('iCred').hidden = k !== 'ipat';
-  if (k !== 'ipat') {
-    $('credPanel').hidden = true;
-    $('iMsg').textContent = 'ログイン情報は保存しません（閉じると消えます）';
-  }
+  $('credPanel').hidden = true;
 }
 function setupIpat() {
   $('vpIpat').addEventListener('click', () => { showVote('ipat'); refreshCredMsg(); });
-  $('vpSpat').addEventListener('click', () => showVote('spat4'));
+  $('vpSpat').addEventListener('click', () => { showVote('spat4'); refreshCredMsg(); });
   $('iHome').addEventListener('click', () => {
     const wv = curVote();
     const home = VOTE[state.votePane].home;
@@ -1048,13 +1042,52 @@ function setupIpat() {
   $('iZoomIn').addEventListener('click', () => zoom(0.1));
 
   // ---- 保存したIDの入力（暗証番号は扱わない。ログインボタンも押さない） ----
+  // 即PATとSPAT4で別々に保存する
+  const CRED = {
+    ipat: {
+      name: '即PAT',
+      fields: [
+        { key: 'inetId', label: 'INET-ID', max: 8 },
+        { key: 'memberNo', label: '加入者番号', max: 8, numeric: true },
+        { key: 'pars', label: 'P-ARS番号', max: 4, numeric: true, secret: true },
+      ],
+    },
+    spat4: {
+      name: 'SPAT4',
+      fields: [
+        { key: 'memberNo', label: '加入者番号', max: 12, numeric: true },
+        { key: 'userId', label: '利用者ID', max: 12 },
+      ],
+    },
+  };
+  const site = () => (state.votePane === 'spat4' ? 'spat4' : 'ipat');
   const iMsg = (t) => { $('iMsg').textContent = t; };
-  const clearCredInputs = () => { $('crInet').value = ''; $('crMember').value = ''; $('crPars').value = ''; };
+  const renderCredFields = () => {
+    const cfg = CRED[site()];
+    $('crTitle').textContent = `${cfg.name}のIDの保存`;
+    const box = $('crFields');
+    box.textContent = '';
+    for (const fdef of cfg.fields) {
+      const lab = document.createElement('label');
+      lab.textContent = fdef.label;
+      const inp = document.createElement('input');
+      inp.dataset.key = fdef.key;
+      inp.maxLength = fdef.max;
+      inp.autocomplete = 'off';
+      inp.spellcheck = false;
+      if (fdef.numeric) inp.inputMode = 'numeric';
+      if (fdef.secret) inp.type = 'password';
+      lab.appendChild(inp);
+      box.appendChild(lab);
+    }
+  };
+  const credInputs = () => [...$('crFields').querySelectorAll('input')];
+  const clearCredInputs = () => { for (const i of credInputs()) i.value = ''; };
   const refreshCred = async () => {
-    const st = await window.keiba.credStatus();
+    const st = await window.keiba.credStatus(site());
     const has = st.items.length > 0;
     $('iFill').disabled = !has;
-    if (state.votePane === 'ipat') iMsg(has ? '暗証番号は保存しません' : '「IDの設定」でIDを保存できます（暗証番号は保存しません）');
+    iMsg(has ? '暗証番号は保存しません' : '「IDの設定」でIDを保存できます（暗証番号は保存しません）');
     $('crMsg').textContent = !st.available
       ? 'このPCでは暗号化が使えないため、保存できません。'
       : has ? `保存済み：${st.items.join('・')}` : '保存している番号はありません。';
@@ -1063,28 +1096,33 @@ function setupIpat() {
   $('iCred').addEventListener('click', () => {
     const panel = $('credPanel');
     panel.hidden = !panel.hidden;
-    if (!panel.hidden) { refreshCred(); $('crInet').focus(); } else clearCredInputs();
+    if (!panel.hidden) {
+      renderCredFields();
+      refreshCred();
+      const first = credInputs()[0];
+      if (first) first.focus();
+    } else clearCredInputs();
   });
   $('crClose').addEventListener('click', () => { clearCredInputs(); $('credPanel').hidden = true; });
   $('crSave').addEventListener('click', async () => {
-    const res = await window.keiba.credSave({
-      inetId: $('crInet').value, memberNo: $('crMember').value, pars: $('crPars').value,
-    });
+    const v = {};
+    for (const i of credInputs()) v[i.dataset.key] = i.value;
+    const res = await window.keiba.credSave(site(), v);
     if (!res.ok) { $('crMsg').textContent = res.error; return; }
     clearCredInputs();
     await refreshCred();
   });
-  $('crClear').addEventListener('click', async () => { await window.keiba.credClear(); clearCredInputs(); await refreshCred(); });
+  $('crClear').addEventListener('click', async () => { await window.keiba.credClear(site()); clearCredInputs(); await refreshCred(); });
   $('iFill').addEventListener('click', async () => {
-    const id = safe(ipatView, (w) => w.getWebContentsId());
-    if (id === undefined) { iMsg('即PATの画面がまだ開いていません'); return; }
-    const res = await window.keiba.credFill(id);
+    const id = safe(curVote(), (w) => w.getWebContentsId());
+    if (id === undefined) { iMsg(`${CRED[site()].name}の画面がまだ開いていません`); return; }
+    const res = await window.keiba.credFill(site(), id);
     if (res.ok) {
       iMsg(`${res.filled.join('・')}を入れました。` + (res.pin ? '暗証番号を入力してログインを押してください' : 'ログインを押してください'));
     } else {
       iMsg({
         nosaved: '保存したIDがありません',
-        nohost: '即PATのログイン画面ではないので、入れません',
+        nohost: `${CRED[site()].name}のログイン画面ではないので、入れません`,
         ambiguous: '入力欄を見分けられなかったので、何も入れていません',
         nofield: '入れられる入力欄が見つかりませんでした',
       }[res.reason] || '入力できませんでした');

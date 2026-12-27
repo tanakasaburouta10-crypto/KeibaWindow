@@ -177,67 +177,91 @@ ipcMain.handle('open:external', async (_e, url) => {
   }
 });
 
-// ---- 即PATのID（INET-ID・加入者番号・P-ARS番号）の保存と入力。暗証番号は扱わない ----
+// ---- 投票サイト（即PAT・SPAT4）のIDの保存と入力。暗証番号は扱わない ----
 // 保存はWindowsの暗号化（DPAPI）を通す。暗号化が使えない環境では保存しない。
-const IPAT_HOST = 'www.ipat.jra.go.jp';
-const CRED_LABEL = { inetId: 'INET-ID', memberNo: '加入者番号', pars: 'P-ARS番号' };
-const credFile = () => path.join(app.getPath('userData'), 'ipat-ids.bin');
+const CRED_SITES = {
+  ipat: {
+    file: 'ipat-ids.bin',
+    isHost: (h) => h === 'www.ipat.jra.go.jp',
+    fields: {
+      inetId: { label: 'INET-ID', re: /^[A-Za-z0-9]{8}$/, hint: 'INET-IDは半角英数字8桁です。' },
+      memberNo: { label: '加入者番号', re: /^[0-9]{8}$/, hint: '加入者番号は半角数字8桁です。' },
+      pars: { label: 'P-ARS番号', re: /^[0-9]{4}$/, hint: 'P-ARS番号は半角数字4桁です。' },
+    },
+  },
+  spat4: {
+    file: 'spat4-ids.bin',
+    isHost: (h) => h === 'spat4.jp' || h.endsWith('.spat4.jp'),
+    fields: {
+      memberNo: { label: '加入者番号', re: /^[0-9]{4,12}$/, hint: '加入者番号は半角数字で入れてください。' },
+      userId: { label: '利用者ID', re: /^[A-Za-z0-9]{4,12}$/, hint: '利用者IDは半角英数字で入れてください。' },
+    },
+  },
+};
+const credSite = (site) => CRED_SITES[site === 'spat4' ? 'spat4' : 'ipat'];
+const credSiteName = (site) => (site === 'spat4' ? 'spat4' : 'ipat');
+const credFile = (site) => path.join(app.getPath('userData'), credSite(site).file);
 const fromOurWindow = (e) => !!win && e.sender === win.webContents;
-function readCred() {
+function readCred(site) {
   try {
     if (!safeStorage.isEncryptionAvailable()) return null;
-    const obj = JSON.parse(safeStorage.decryptString(fs.readFileSync(credFile())));
+    const obj = JSON.parse(safeStorage.decryptString(fs.readFileSync(credFile(site))));
     return obj && typeof obj === 'object' ? obj : null;
   } catch (_err) {
     return null;
   }
 }
-ipcMain.handle('cred:status', (e) => {
+ipcMain.handle('cred:status', (e, site) => {
   if (!fromOurWindow(e)) return { available: false, items: [] };
-  const c = readCred();
+  const c = readCred(site);
+  const fields = credSite(site).fields;
   return {
     available: safeStorage.isEncryptionAvailable(),
-    items: c ? Object.keys(CRED_LABEL).filter((k) => c[k]).map((k) => CRED_LABEL[k]) : [],
+    items: c ? Object.keys(fields).filter((k) => c[k]).map((k) => fields[k].label) : [],
   };
 });
-ipcMain.handle('cred:save', (e, v) => {
+ipcMain.handle('cred:save', (e, site, v) => {
   if (!fromOurWindow(e)) return { ok: false, error: '保存できません。' };
   if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'このPCでは暗号化が使えないため、保存しません。' };
-  const inetId = String((v && v.inetId) || '').trim();
-  const memberNo = String((v && v.memberNo) || '').trim();
-  const pars = String((v && v.pars) || '').trim();
-  if (!inetId && !memberNo && !pars) return { ok: false, error: '1つも入力されていません。' };
-  if (inetId && !/^[A-Za-z0-9]{8}$/.test(inetId)) return { ok: false, error: 'INET-IDは半角英数字8桁です。' };
-  if (memberNo && !/^[0-9]{8}$/.test(memberNo)) return { ok: false, error: '加入者番号は半角数字8桁です。' };
-  if (pars && !/^[0-9]{4}$/.test(pars)) return { ok: false, error: 'P-ARS番号は半角数字4桁です。' };
+  const fields = credSite(site).fields;
+  const out = {};
+  for (const [k, f] of Object.entries(fields)) {
+    const val = String((v && v[k]) || '').trim();
+    if (val && !f.re.test(val)) return { ok: false, error: f.hint };
+    out[k] = val;
+  }
+  if (!Object.values(out).some(Boolean)) return { ok: false, error: '1つも入力されていません。' };
   try {
-    fs.writeFileSync(credFile(), safeStorage.encryptString(JSON.stringify({ inetId, memberNo, pars })), { mode: 0o600 });
+    fs.writeFileSync(credFile(site), safeStorage.encryptString(JSON.stringify(out)), { mode: 0o600 });
     return { ok: true };
   } catch (_err) {
     return { ok: false, error: '保存に失敗しました。' };
   }
 });
-ipcMain.handle('cred:clear', (e) => {
+ipcMain.handle('cred:clear', (e, site) => {
   if (!fromOurWindow(e)) return { ok: false };
-  try { fs.unlinkSync(credFile()); } catch (_err) { /* 無ければそれでよい */ }
+  try { fs.unlinkSync(credFile(site)); } catch (_err) { /* 無ければそれでよい */ }
   return { ok: true };
 });
-ipcMain.handle('cred:fill', async (e, wcId) => {
+ipcMain.handle('cred:fill', async (e, site, wcId) => {
   if (!fromOurWindow(e)) return { ok: false, reason: 'nohost' };
-  const c = readCred();
+  const c = readCred(site);
   if (!c) return { ok: false, reason: 'nosaved' };
+  const cfg = credSite(site);
   const wc = webContents.fromId(Number(wcId));
-  // 入れる先は、JRAの即PATのページ（https）だけ。似た名前の別サイトには入れない
-  const isIpat = (u) => {
-    try { const x = new URL(u); return x.protocol === 'https:' && x.hostname === IPAT_HOST; } catch (_err) { return false; }
+  // 入れる先は、その投票サイトの本物のページ（https）だけ。似た名前の別サイトには入れない
+  const isSite = (u) => {
+    try { const x = new URL(u); return x.protocol === 'https:' && cfg.isHost(x.hostname); } catch (_err) { return false; }
   };
-  if (!wc || wc.isDestroyed() || wc.getType() !== 'webview' || !isIpat(wc.getURL())) return { ok: false, reason: 'nohost' };
-  const code = buildFillScript({ inetId: c.inetId || '', memberNo: c.memberNo || '', pars: c.pars || '' });
+  if (!wc || wc.isDestroyed() || wc.getType() !== 'webview' || !isSite(wc.getURL())) return { ok: false, reason: 'nohost' };
+  const values = {};
+  for (const k of Object.keys(cfg.fields)) values[k] = c[k] || '';
+  const code = buildFillScript(values, credSiteName(site));
   const filled = new Set();
   let pin = false;
   let reason = 'nofield';
   for (const frame of wc.mainFrame.framesInSubtree) {
-    if (!isIpat(frame.url)) continue;
+    if (!isSite(frame.url)) continue;
     try {
       const r = await frame.executeJavaScript(code, true);
       (r.filled || []).forEach((k) => filled.add(k));
@@ -246,7 +270,7 @@ ipcMain.handle('cred:fill', async (e, wcId) => {
     } catch (_err) { /* この枠は飛ばす */ }
   }
   if (!filled.size) return { ok: false, reason };
-  return { ok: true, filled: [...filled].map((k) => CRED_LABEL[k]), pin };
+  return { ok: true, filled: [...filled].map((k) => cfg.fields[k].label), pin };
 });
 
 // ---- 知らせの音に使う、自分の音声ファイル（1回目用・2回目用） ----

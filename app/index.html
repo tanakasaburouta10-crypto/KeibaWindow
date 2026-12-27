@@ -189,18 +189,16 @@
         <button id="iBack" title="戻る">←</button>
         <button id="iReload" title="読み込み直す">⟳</button>
         <button id="iFill" class="primary" title="保存したIDを入力欄に入れる（暗証番号は入れません。ログインボタンも押しません）">IDを入力</button>
-        <button id="iCred" title="INET-ID・加入者番号・P-ARS番号を保存する">IDの設定</button>
+        <button id="iCred" title="ログインに使うIDを保存する（暗証番号は保存しません）">IDの設定</button>
         <span id="iMsg" class="muted small grow"></span>
         <button id="iZoomOut" title="小さく">−</button>
         <button id="iZoomIn" title="大きく">＋</button>
       </div>
       <div id="iViews" class="views">
         <div id="credPanel" class="credpanel" hidden>
-          <div class="etitle">即PATのIDの保存</div>
+          <div class="etitle" id="crTitle">IDの保存</div>
           <div class="muted small">暗証番号は保存しません（毎回ご自身で入力します）。保存した番号はWindowsの暗号化で保護し、このPCのこのユーザーでしか読めません。保存後は画面に表示しません。空欄にした項目は保存されません。</div>
-          <label>INET-ID<input id="crInet" maxlength="8" autocomplete="off" spellcheck="false"></label>
-          <label>加入者番号<input id="crMember" maxlength="8" inputmode="numeric" autocomplete="off"></label>
-          <label>P-ARS番号<input id="crPars" type="password" maxlength="4" inputmode="numeric" autocomplete="off"></label>
+          <div id="crFields" class="crfields"></div>
           <div class="row">
             <button id="crSave" class="primary">保存</button>
             <button id="crClear">保存した番号を消す</button>

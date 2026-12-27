@@ -1,6 +1,6 @@
 {
   "name": "keiba-window",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "競馬（中央・地方）の残り時間・Claude・映像・投票画面を1つの窓に並べる",
   "main": "main.js",
   "private": true,

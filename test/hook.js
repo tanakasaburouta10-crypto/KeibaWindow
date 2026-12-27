@@ -93,7 +93,10 @@ module.exports = (getWin) => {
       document.getElementById('vpSpat').click();
       await wait(400);
       o.vote = [...document.querySelectorAll('#iViews webview')].map(w => w.getAttribute('partition') + ' ' + w.getAttribute('src') + ' ' + w.className);
-      o.spat = [document.getElementById('iFill').hidden, document.getElementById('iCred').hidden, document.getElementById('iMsg').innerText, document.getElementById('vpSpat').getAttribute('aria-pressed')];
+      document.getElementById('iCred').click();
+      await wait(300);
+      o.spat = [document.getElementById('iFill').hidden, document.getElementById('iCred').hidden, document.getElementById('iMsg').innerText, document.getElementById('vpSpat').getAttribute('aria-pressed'), document.getElementById('crTitle').innerText, [...document.querySelectorAll('#crFields label')].map(l => l.innerText).join('/')];
+      document.getElementById('crClose').click();
       document.getElementById('vpIpat').click();
       await wait(300);
       o.ipat = [document.getElementById('iFill').hidden, document.getElementById('iMsg').innerText, [...document.querySelectorAll('#iViews webview')].map(w => w.className).join(',')];
@@ -130,16 +133,21 @@ module.exports = (getWin) => {
     // IDの保存まわり（にせの番号で確かめ、最後に消す）
     const cred = await js(`(async () => {
       const k = window.keiba, out = {};
-      out.before = await k.credStatus();
-      out.badInet = await k.credSave({ inetId: 'abc', memberNo: '', pars: '' });
-      out.badPars = await k.credSave({ inetId: '', memberNo: '', pars: '12a4' });
-      out.empty = await k.credSave({ inetId: '', memberNo: '', pars: '' });
-      out.save = await k.credSave({ inetId: 'AB12CD34', memberNo: '12345678', pars: '9876' });
-      out.after = await k.credStatus();
+      out.before = await k.credStatus('ipat');
+      out.badInet = await k.credSave('ipat', { inetId: 'abc', memberNo: '', pars: '' });
+      out.badPars = await k.credSave('ipat', { inetId: '', memberNo: '', pars: '12a4' });
+      out.empty = await k.credSave('ipat', { inetId: '', memberNo: '', pars: '' });
+      out.save = await k.credSave('ipat', { inetId: 'AB12CD34', memberNo: '12345678', pars: '9876' });
+      out.after = await k.credStatus('ipat');
       const wv = document.querySelector('#iViews webview');
-      out.fill = await k.credFill(wv.getWebContentsId());
+      out.fill = await k.credFill('ipat', wv.getWebContentsId());
       const cv = document.querySelector('#cViews webview');
-      out.fillWrongPane = await k.credFill(cv.getWebContentsId());
+      out.fillWrongPane = await k.credFill('ipat', cv.getWebContentsId());
+      // SPAT4 は別のファイルに保存する
+      out.spatBad = await k.credSave('spat4', { memberNo: '12ab', userId: '' });
+      out.spatSave = await k.credSave('spat4', { memberNo: '1234567890', userId: 'user1234' });
+      out.spatStatus = await k.credStatus('spat4');
+      out.spatFillOnIpat = await k.credFill('spat4', wv.getWebContentsId());
       document.getElementById('iCred').click();
       await new Promise(r => setTimeout(r, 400));
       out.panelMsg = document.getElementById('crMsg').textContent;
@@ -149,8 +157,12 @@ module.exports = (getWin) => {
     const credFilePath = path.join(require('electron').app.getPath('userData'), 'ipat-ids.bin');
     cred.fileHasPlain = fs.existsSync(credFilePath) ? /AB12CD34|12345678|9876/.test(fs.readFileSync(credFilePath).toString('latin1')) : 'nofile';
     await shot('shot-cred.png');
-    cred.clear = await js(`window.keiba.credClear()`);
-    cred.final = await js(`window.keiba.credStatus()`);
+    cred.spatFileHasPlain = /1234567890|user1234/.test(fs.readFileSync(path.join(require('electron').app.getPath('userData'), 'spat4-ids.bin')).toString('latin1'));
+    cred.clear = await js(`window.keiba.credClear('ipat')`);
+    cred.final = await js(`window.keiba.credStatus('ipat')`);
+    cred.spatStillSaved = await js(`window.keiba.credStatus('spat4')`);
+    cred.spatClear = await js(`window.keiba.credClear('spat4')`);
+    cred.spatFinal = await js(`window.keiba.credStatus('spat4')`);
     cred.fileGone = !fs.existsSync(credFilePath);
     await js(`document.getElementById('crClose').click()`);
     fs.writeFileSync(path.join(out, 'cred.json'), JSON.stringify(cred, null, 1));
