@@ -1,0 +1,62 @@
+{
+  "name": "keiba-window",
+  "version": "0.3.0",
+  "description": "中央競馬の残り時間・Claude・映像・即PATを1つの窓に並べる",
+  "main": "main.js",
+  "private": true,
+  "author": "tanakasaburouta10-crypto",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "build": {
+    "appId": "local.keiba.window",
+    "productName": "KeibaWindow",
+    "files": [
+      "main.js",
+      "preload.js",
+      "extract.js",
+      "ipatfill.js",
+      "app/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "KeibaWindow-Setup-${version}.exe",
+      "shortcutName": "競馬ウィンドウ",
+      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "tanakasaburouta10-crypto",
+        "repo": "KeibaWindow",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tanakasaburouta10-crypto/KeibaWindow.git"
+  }
+}

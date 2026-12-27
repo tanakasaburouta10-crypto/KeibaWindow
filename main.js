@@ -1,0 +1,260 @@
+'use strict';
+// 競馬ウィンドウ：残り時間の一覧・Claude・映像・即PAT を1つの窓に並べる。
+// このアプリは投票の入力や購入を一切行わない。即PATの画面を表示するだけ。
+const { app, BrowserWindow, ipcMain, session, Menu, shell, safeStorage, webContents } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const buildFillScript = require('./ipatfill.js');
+
+// サイト側に普通のChromeとして見えるようにする（Electronの名前を外す）
+const chromeMajor = String(process.versions.chrome || '130').split('.')[0];
+app.userAgentFallback =
+  `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`;
+
+app.commandLine.appendSwitch('lang', 'ja');
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+let win = null;
+
+// 画面で使う保存領域。'ipat' は persist: を付けない＝メモリ上だけで、閉じると消える。
+const PARTITIONS = ['persist:claude', 'persist:video', 'ipat', 'persist:fetch'];
+const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'clipboard-read']);
+
+function setupSessions() {
+  for (const p of PARTITIONS) {
+    const s = session.fromPartition(p);
+    s.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED_PERMISSIONS.has(permission)));
+  }
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: process.env.KEIBA_TEST ? 2560 : 1800,
+    height: process.env.KEIBA_TEST ? 1400 : 1000,
+    minWidth: 1100,
+    minHeight: 600,
+    show: false,
+    backgroundColor: '#14161a',
+    autoHideMenuBar: true,
+    title: '競馬ウィンドウ',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      webviewTag: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  win.once('ready-to-show', () => {
+    if (!process.env.KEIBA_TEST) win.maximize();
+    win.show();
+  });
+  win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  win.on('closed', () => { win = null; });
+}
+
+// 埋め込む画面には、アプリ内部の機能を一切渡さない
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-attach-webview', (ev, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    if (!/^https:\/\//i.test(params.src || '')) ev.preventDefault();
+  });
+  if (wc.getType() === 'webview') {
+    // サイトが別ウィンドウを開く場合は、同じログイン状態の小窓として開く
+    wc.setWindowOpenHandler(({ url }) => {
+      if (!/^https:\/\//i.test(url)) return { action: 'deny' };
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: { width: 1100, height: 820, autoHideMenuBar: true },
+      };
+    });
+  }
+});
+
+// ---- 今日のレースと発走時刻（netkeibaの開催一覧を1ページだけ読む） ----
+const EXTRACT = require('./extract.js');
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_r, rej) => setTimeout(() => rej(new Error('時間切れ')), ms)),
+  ]);
+}
+
+ipcMain.handle('races:fetch', async (_e, ymd) => {
+  if (!/^\d{8}$/.test(String(ymd))) return { ok: false, error: '日付の形が正しくありません' };
+  if (process.env.KEIBA_TEST_RACES) {
+    return { ok: true, rows: JSON.parse(require('fs').readFileSync(process.env.KEIBA_TEST_RACES, 'utf8')) };
+  }
+  const url = `https://race.netkeiba.com/top/race_list_sub.html?kaisai_date=${ymd}`;
+  const w = new BrowserWindow({
+    show: false,
+    width: 900,
+    height: 700,
+    webPreferences: { partition: 'persist:fetch', images: false, contextIsolation: true, nodeIntegration: false },
+  });
+  try {
+    await withTimeout(w.loadURL(url), 20000);
+    const rows = await withTimeout(w.webContents.executeJavaScript(EXTRACT, true), 8000);
+    return { ok: true, rows: Array.isArray(rows) ? rows : [] };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  } finally {
+    if (!w.isDestroyed()) w.destroy();
+  }
+});
+
+// 映像を「いつものブラウザ」で開く。https のアドレスだけを通す
+ipcMain.handle('open:external', async (_e, url) => {
+  let u;
+  try { u = new URL(String(url)); } catch (_err) { return { ok: false }; }
+  if (u.protocol !== 'https:') return { ok: false };
+  if (process.env.KEIBA_TEST) {
+    require('fs').appendFileSync(path.join(process.env.KEIBA_TEST, 'opened.txt'), u.toString() + '\n');
+    return { ok: true };
+  }
+  try {
+    await shell.openExternal(u.toString());
+    return { ok: true };
+  } catch (_err) {
+    return { ok: false };
+  }
+});
+
+// ---- 即PATのID（INET-ID・加入者番号・P-ARS番号）の保存と入力。暗証番号は扱わない ----
+// 保存はWindowsの暗号化（DPAPI）を通す。暗号化が使えない環境では保存しない。
+const IPAT_HOST = 'www.ipat.jra.go.jp';
+const CRED_LABEL = { inetId: 'INET-ID', memberNo: '加入者番号', pars: 'P-ARS番号' };
+const credFile = () => path.join(app.getPath('userData'), 'ipat-ids.bin');
+const fromOurWindow = (e) => !!win && e.sender === win.webContents;
+function readCred() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    const obj = JSON.parse(safeStorage.decryptString(fs.readFileSync(credFile())));
+    return obj && typeof obj === 'object' ? obj : null;
+  } catch (_err) {
+    return null;
+  }
+}
+ipcMain.handle('cred:status', (e) => {
+  if (!fromOurWindow(e)) return { available: false, items: [] };
+  const c = readCred();
+  return {
+    available: safeStorage.isEncryptionAvailable(),
+    items: c ? Object.keys(CRED_LABEL).filter((k) => c[k]).map((k) => CRED_LABEL[k]) : [],
+  };
+});
+ipcMain.handle('cred:save', (e, v) => {
+  if (!fromOurWindow(e)) return { ok: false, error: '保存できません。' };
+  if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'このPCでは暗号化が使えないため、保存しません。' };
+  const inetId = String((v && v.inetId) || '').trim();
+  const memberNo = String((v && v.memberNo) || '').trim();
+  const pars = String((v && v.pars) || '').trim();
+  if (!inetId && !memberNo && !pars) return { ok: false, error: '1つも入力されていません。' };
+  if (inetId && !/^[A-Za-z0-9]{8}$/.test(inetId)) return { ok: false, error: 'INET-IDは半角英数字8桁です。' };
+  if (memberNo && !/^[0-9]{8}$/.test(memberNo)) return { ok: false, error: '加入者番号は半角数字8桁です。' };
+  if (pars && !/^[0-9]{4}$/.test(pars)) return { ok: false, error: 'P-ARS番号は半角数字4桁です。' };
+  try {
+    fs.writeFileSync(credFile(), safeStorage.encryptString(JSON.stringify({ inetId, memberNo, pars })), { mode: 0o600 });
+    return { ok: true };
+  } catch (_err) {
+    return { ok: false, error: '保存に失敗しました。' };
+  }
+});
+ipcMain.handle('cred:clear', (e) => {
+  if (!fromOurWindow(e)) return { ok: false };
+  try { fs.unlinkSync(credFile()); } catch (_err) { /* 無ければそれでよい */ }
+  return { ok: true };
+});
+ipcMain.handle('cred:fill', async (e, wcId) => {
+  if (!fromOurWindow(e)) return { ok: false, reason: 'nohost' };
+  const c = readCred();
+  if (!c) return { ok: false, reason: 'nosaved' };
+  const wc = webContents.fromId(Number(wcId));
+  // 入れる先は、JRAの即PATのページ（https）だけ。似た名前の別サイトには入れない
+  const isIpat = (u) => {
+    try { const x = new URL(u); return x.protocol === 'https:' && x.hostname === IPAT_HOST; } catch (_err) { return false; }
+  };
+  if (!wc || wc.isDestroyed() || wc.getType() !== 'webview' || !isIpat(wc.getURL())) return { ok: false, reason: 'nohost' };
+  const code = buildFillScript({ inetId: c.inetId || '', memberNo: c.memberNo || '', pars: c.pars || '' });
+  const filled = new Set();
+  let pin = false;
+  let reason = 'nofield';
+  for (const frame of wc.mainFrame.framesInSubtree) {
+    if (!isIpat(frame.url)) continue;
+    try {
+      const r = await frame.executeJavaScript(code, true);
+      (r.filled || []).forEach((k) => filled.add(k));
+      pin = pin || !!r.pin;
+      if (r.reason === 'ambiguous') reason = 'ambiguous';
+    } catch (_err) { /* この枠は飛ばす */ }
+  }
+  if (!filled.size) return { ok: false, reason };
+  return { ok: true, filled: [...filled].map((k) => CRED_LABEL[k]), pin };
+});
+
+// ---- 自動更新 ----
+// 起動時に1回だけ新しい版を確認し、あれば裏でダウンロードする。勝手には再起動しない。
+// 画面の「再起動して更新」を押すか、アプリを閉じたときに入る。
+let updater = null;
+let updateState = { state: 'idle' };
+function setUpdateState(st) {
+  updateState = st;
+  if (win && !win.isDestroyed()) win.webContents.send('update:state', st);
+}
+function setupUpdater() {
+  if (!app.isPackaged || process.env.KEIBA_TEST) return;
+  try { updater = require('electron-updater').autoUpdater; } catch (_err) { return; }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('checking-for-update', () => setUpdateState({ state: 'checking' }));
+  updater.on('update-not-available', () => setUpdateState({ state: 'latest' }));
+  updater.on('update-available', (info) => setUpdateState({ state: 'downloading', version: info && info.version }));
+  updater.on('update-downloaded', (info) => setUpdateState({ state: 'ready', version: info && info.version }));
+  updater.on('error', () => setUpdateState({ state: 'error' }));
+  updater.checkForUpdates().catch(() => setUpdateState({ state: 'error' }));
+}
+ipcMain.handle('update:state', () => updateState);
+ipcMain.handle('update:install', (e) => {
+  if (!win || e.sender !== win.webContents) return false;
+  if (!updater || updateState.state !== 'ready') return false;
+  updater.quitAndInstall(true, true);
+  return true;
+});
+
+ipcMain.handle('app:version', () => app.getVersion());
+
+app.on('second-instance', () => {
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: '表示',
+      submenu: [
+        { role: 'reload', label: '窓全体を読み込み直す' },
+        { role: 'togglefullscreen', label: '全画面' },
+        { role: 'toggleDevTools', label: '開発者ツール' },
+        { type: 'separator' },
+        { role: 'quit', label: '終了' },
+      ],
+    },
+  ]));
+  setupSessions();
+  createWindow();
+  setupUpdater();
+  if (process.env.KEIBA_TEST) {
+    try { require('./test/hook.js')(() => win); } catch (e) { console.error('test hook', e); }
+  }
+});
+
+app.on('window-all-closed', () => app.quit());

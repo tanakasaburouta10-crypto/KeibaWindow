@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>競馬ウィンドウ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- 左：上に映像、下にレース一覧 -->
+  <aside id="left">
+    <div id="video" class="pane">
+      <div class="toolbar">
+        <span class="ptitle">映像</span>
+        <button id="vBack" title="戻る">←</button>
+        <button id="vReload" title="読み込み直す">⟳</button>
+        <input id="vUrl" class="url" spellcheck="false" placeholder="YouTubeなどのURLを貼って Enter">
+        <button id="vFold" title="映像を畳む／開く">▲</button>
+      </div>
+      <div class="toolbar sub" id="vBar2">
+        <select id="vFavs" title="登録した配信"></select>
+        <button id="vFavAdd" title="今のページを登録">★</button>
+        <button id="vFavDel" title="選んでいる登録を消す">✕</button>
+        <span class="grow"></span>
+        <button id="vOpenExt" title="今の映像をいつものブラウザで開く（アプリ側の音は消します）">ブラウザで開く</button>
+        <button id="vMute" title="音を消す／出す">🔊</button>
+      </div>
+      <div id="vViews" class="views"></div>
+    </div>
+
+    <div class="hsplit" id="split3" title="ドラッグで高さを変える"></div>
+
+    <div id="racebox">
+      <header class="lhead">
+        <div class="clockrow">
+          <span id="clock">--:--:--</span>
+          <span class="muted">PCの時計</span>
+          <span class="grow"></span>
+          <input type="date" id="date" title="開催日">
+          <button id="btnRefresh" title="発走時刻を取り直す">更新</button>
+          <button id="btnEdit" title="発走時刻を手で入力する">手入力</button>
+        </div>
+        <div id="raceMsg" class="msg"></div>
+      </header>
+
+      <section id="next" class="next">
+        <div class="ninfo">
+          <div class="nlabel">次の締切</div>
+          <div class="nrace" id="nRace">—</div>
+          <div class="nsub" id="nSub"></div>
+        </div>
+        <div class="ntime" id="nTime">--:--</div>
+      </section>
+
+      <div id="raceList" class="racelist"></div>
+
+      <footer class="lfoot">
+        <label><input type="checkbox" id="chkBeep"> 締切の5分前と2分前に音</label>
+        <label><input type="checkbox" id="chkHide"> 発走済みを隠す</label>
+        <span class="muted small">締切＝発走1分前</span>
+        <span class="grow"></span>
+        <span id="verMsg" class="muted small"></span>
+        <button id="btnUpdate" class="primary" hidden title="アプリを再起動して新しい版にする">再起動して更新</button>
+      </footer>
+
+      <div id="editor" class="editor" hidden>
+        <div class="etitle">発走時刻の手入力</div>
+        <div class="muted small">1行に1レース。例：<code>中山 11R 15:40 有馬記念</code></div>
+        <textarea id="edText" spellcheck="false"></textarea>
+        <div class="row">
+          <button id="edSave" class="primary">この内容で固定</button>
+          <button id="edAuto">自動取得に戻す</button>
+          <button id="edClose">閉じる</button>
+        </div>
+        <div id="edMsg" class="msg"></div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="vsplit" id="split1" title="ドラッグで幅を変える"></div>
+
+  <!-- 中央：Claude -->
+  <main id="center" class="pane">
+    <div id="tabbar" class="tabbar"></div>
+    <div class="toolbar">
+      <button id="cBack" title="戻る">←</button>
+      <button id="cFwd" title="進む">→</button>
+      <button id="cReload" title="読み込み直す">⟳</button>
+      <input id="cUrl" class="url" spellcheck="false" placeholder="ClaudeのチャットやページのURLを貼って Enter">
+      <button id="cZoomOut" title="小さく">−</button>
+      <button id="cZoomIn" title="大きく">＋</button>
+    </div>
+    <div id="cViews" class="views"></div>
+  </main>
+
+  <div class="vsplit" id="split2" title="ドラッグで幅を変える"></div>
+
+  <!-- 右：即PAT -->
+  <section id="right">
+    <div id="ipat" class="pane">
+      <div class="toolbar">
+        <span class="ptitle">即PAT</span>
+        <button id="iHome" title="即PATの最初の画面へ">最初の画面</button>
+        <button id="iBack" title="戻る">←</button>
+        <button id="iReload" title="読み込み直す">⟳</button>
+        <button id="iFill" class="primary" title="保存したIDを入力欄に入れる（暗証番号は入れません。ログインボタンも押しません）">IDを入力</button>
+        <button id="iCred" title="INET-ID・加入者番号・P-ARS番号を保存する">IDの設定</button>
+        <span id="iMsg" class="muted small grow"></span>
+        <button id="iZoomOut" title="小さく">−</button>
+        <button id="iZoomIn" title="大きく">＋</button>
+      </div>
+      <div id="iViews" class="views">
+        <div id="credPanel" class="credpanel" hidden>
+          <div class="etitle">即PATのIDの保存</div>
+          <div class="muted small">暗証番号は保存しません（毎回ご自身で入力します）。保存した番号はWindowsの暗号化で保護し、このPCのこのユーザーでしか読めません。保存後は画面に表示しません。空欄にした項目は保存されません。</div>
+          <label>INET-ID<input id="crInet" maxlength="8" autocomplete="off" spellcheck="false"></label>
+          <label>加入者番号<input id="crMember" maxlength="8" inputmode="numeric" autocomplete="off"></label>
+          <label>P-ARS番号<input id="crPars" type="password" maxlength="4" inputmode="numeric" autocomplete="off"></label>
+          <div class="row">
+            <button id="crSave" class="primary">保存</button>
+            <button id="crClear">保存した番号を消す</button>
+            <button id="crClose">閉じる</button>
+          </div>
+          <div id="crMsg" class="msg"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="veil" hidden></div>
+<script src="renderer.js"></script>
+</body>
+</html>
