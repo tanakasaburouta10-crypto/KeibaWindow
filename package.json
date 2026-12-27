@@ -1,6 +1,6 @@
 {
   "name": "keiba-window",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "中央競馬の残り時間・Claude・映像・即PATを1つの窓に並べる",
   "main": "main.js",
   "private": true,
