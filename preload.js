@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('keiba', {
   fetchRaces: (ymd) => ipcRenderer.invoke('races:fetch', ymd),
+  fetchResult: (raceId) => ipcRenderer.invoke('result:fetch', raceId),
   openExternal: (url) => ipcRenderer.invoke('open:external', url),
   credStatus: () => ipcRenderer.invoke('cred:status'),
   credSave: (v) => ipcRenderer.invoke('cred:save', v),

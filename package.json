@@ -1,6 +1,6 @@
 {
   "name": "keiba-window",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "中央競馬の残り時間・Claude・映像・即PATを1つの窓に並べる",
   "main": "main.js",
   "private": true,
@@ -16,6 +16,7 @@
       "main.js",
       "preload.js",
       "extract.js",
+      "result.js",
       "ipatfill.js",
       "app/**/*",
       "package.json"
@@ -29,7 +30,7 @@
           ]
         }
       ],
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": true,
@@ -37,7 +38,9 @@
       "artifactName": "KeibaWindow-Setup-${version}.exe",
       "shortcutName": "競馬ウィンドウ",
       "createDesktopShortcut": true,
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
     },
     "publish": [
       {

@@ -20,7 +20,7 @@ if (!app.requestSingleInstanceLock()) {
 let win = null;
 
 // 画面で使う保存領域。'ipat' は persist: を付けない＝メモリ上だけで、閉じると消える。
-const PARTITIONS = ['persist:claude', 'persist:video', 'ipat', 'persist:fetch'];
+const PARTITIONS = ['persist:claude', 'persist:web', 'persist:video', 'ipat', 'persist:fetch'];
 const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'clipboard-read']);
 
 function setupSessions() {
@@ -40,6 +40,7 @@ function createWindow() {
     backgroundColor: '#14161a',
     autoHideMenuBar: true,
     title: '競馬ウィンドウ',
+    icon: path.join(__dirname, 'app', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       webviewTag: true,
@@ -76,8 +77,9 @@ app.on('web-contents-created', (_e, wc) => {
   }
 });
 
-// ---- 今日のレースと発走時刻（netkeibaの開催一覧を1ページだけ読む） ----
+// ---- 今日のレースと発走時刻、結果（netkeibaのページを1枚ずつ読む） ----
 const EXTRACT = require('./extract.js');
+const RESULT_EXTRACT = require('./result.js');
 
 function withTimeout(promise, ms) {
   return Promise.race([
@@ -86,26 +88,53 @@ function withTimeout(promise, ms) {
   ]);
 }
 
+// 見えない窓でページを開き、その中でスクリプトを実行して結果を返す。同時には1枚だけ。
+let scrapeChain = Promise.resolve();
+function scrape(url, script) {
+  const run = async () => {
+    const w = new BrowserWindow({
+      show: false,
+      width: 1000,
+      height: 800,
+      webPreferences: { partition: 'persist:fetch', images: false, contextIsolation: true, nodeIntegration: false },
+    });
+    try {
+      await withTimeout(w.loadURL(url), 20000);
+      return await withTimeout(w.webContents.executeJavaScript(script, true), 8000);
+    } finally {
+      if (!w.isDestroyed()) w.destroy();
+    }
+  };
+  const p = scrapeChain.then(run, run);
+  scrapeChain = p.catch(() => {});
+  return p;
+}
+
 ipcMain.handle('races:fetch', async (_e, ymd) => {
   if (!/^\d{8}$/.test(String(ymd))) return { ok: false, error: '日付の形が正しくありません' };
-  if (process.env.KEIBA_TEST_RACES) {
-    return { ok: true, rows: JSON.parse(require('fs').readFileSync(process.env.KEIBA_TEST_RACES, 'utf8')) };
-  }
-  const url = `https://race.netkeiba.com/top/race_list_sub.html?kaisai_date=${ymd}`;
-  const w = new BrowserWindow({
-    show: false,
-    width: 900,
-    height: 700,
-    webPreferences: { partition: 'persist:fetch', images: false, contextIsolation: true, nodeIntegration: false },
-  });
   try {
-    await withTimeout(w.loadURL(url), 20000);
-    const rows = await withTimeout(w.webContents.executeJavaScript(EXTRACT, true), 8000);
-    return { ok: true, rows: Array.isArray(rows) ? rows : [] };
+    let out;
+    if (process.env.KEIBA_TEST_RACES) out = JSON.parse(fs.readFileSync(process.env.KEIBA_TEST_RACES, 'utf8'));
+    else out = await scrape(`https://race.netkeiba.com/top/race_list_sub.html?kaisai_date=${ymd}`, EXTRACT);
+    const rows = Array.isArray(out) ? out : (out && Array.isArray(out.rows) ? out.rows : []);
+    const venues = out && Array.isArray(out.venues) ? out.venues : [];
+    return { ok: true, rows, venues };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
-  } finally {
-    if (!w.isDestroyed()) w.destroy();
+  }
+});
+
+ipcMain.handle('result:fetch', async (_e, id) => {
+  if (!/^\d{12}$/.test(String(id))) return { ok: false, reason: 'badid' };
+  try {
+    if (process.env.KEIBA_TEST_RESULTS) {
+      const all = JSON.parse(fs.readFileSync(process.env.KEIBA_TEST_RESULTS, 'utf8'));
+      return all[id] || { ok: false, reason: 'notyet' };
+    }
+    const out = await scrape(`https://race.netkeiba.com/race/result.html?race_id=${id}`, RESULT_EXTRACT);
+    return out && out.ok ? { ok: true, top: out.top, pay: out.pay } : { ok: false, reason: (out && out.reason) || 'notyet' };
+  } catch (err) {
+    return { ok: false, reason: 'error' };
   }
 });
 

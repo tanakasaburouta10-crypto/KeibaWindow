@@ -9,9 +9,13 @@ const IPAT_HOME = 'https://www.ipat.jra.go.jp/';
 const CLAUDE_HOME = 'https://claude.ai/recents';
 const VIDEO_HOME = 'https://www.youtube.com/';
 const DEADLINE_BEFORE_POST_MS = 60 * 1000; // 即PATの締切＝発走1分前
-const WARN_MS = 5 * 60 * 1000;
-const DANGER_MS = 2 * 60 * 1000;
 const AUTO_REFRESH_MS = 10 * 60 * 1000;
+const RESULT_WAIT_MS = 5 * 60 * 1000;   // 発走の5分後から結果を取りにいく
+const RESULT_RETRY_MS = 90 * 1000;      // 確定前なら90秒おきに取り直す
+const RESULT_MAX_TRY = 20;
+const NETKEIBA = 'https://race.netkeiba.com';
+const BABA = { '良': '良', '稍': '稍重', '重': '重', '不': '不良' };
+const SPEECH_TEXT = '{場}{R}レース、締切{分}分前です';
 
 const LS_KEY = 'kw.state.v1';
 const DEFAULTS = {
@@ -31,6 +35,13 @@ const DEFAULTS = {
   hideDone: false,
   manual: {},
   zoom: { claude: 1, ipat: 1 },
+  alert1: 5,            // 1回目の知らせ（締切の何分前か。0で知らせない）
+  alert2: 2,            // 2回目の知らせ
+  speak: false,
+  speech: { voice: '', rate: 1, pitch: 1, volume: 1, text: SPEECH_TEXT },
+  hiddenVenues: [],     // 一覧から外している競馬場
+  layouts: [],          // 登録した配置
+  results: { ymd: '', map: {} },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -52,6 +63,12 @@ function loadState() {
   if (!st.tabs.some((t) => t.id === st.activeTab)) st.activeTab = st.tabs[0].id;
   if (!Array.isArray(st.favs)) st.favs = [];
   if (!st.manual || typeof st.manual !== 'object') st.manual = {};
+  st.speech = Object.assign({}, DEFAULTS.speech, saved.speech || {});
+  if (!Array.isArray(st.hiddenVenues)) st.hiddenVenues = [];
+  if (!Array.isArray(st.layouts)) st.layouts = [];
+  if (!st.results || typeof st.results !== 'object' || !st.results.map) st.results = { ymd: '', map: {} };
+  st.alert1 = Number.isFinite(+st.alert1) ? +st.alert1 : 5;
+  st.alert2 = Number.isFinite(+st.alert2) ? +st.alert2 : 2;
   return st;
 }
 const state = loadState();
@@ -158,7 +175,12 @@ function setupSplitters() {
 }
 
 // ---------- 左：レース一覧と残り時間 ----------
-let races = [];          // {id, venue, r, name, time, post, deadline, el, remEl, cls, fired5, fired2}
+let races = [];          // {id, venue, r, name, time, post, deadline, el, remEl, resEl, cls, fired1, fired2, resTry, resLast}
+let venueInfo = {};      // 競馬場名 → {weather, turf, dirt}
+function warnMs() { return Math.max(0, +state.alert1 || 0) * 60000; }
+function dangerMs() { return Math.max(0, +state.alert2 || 0) * 60000; }
+function isHiddenVenue(v) { return state.hiddenVenues.includes(v); }
+function hasRaceId(x) { return /^\d{12}$/.test(x.id); }
 let raceYmd = '';
 let lastOrderSig = '';
 let lastTryAt = 0;
@@ -215,14 +237,125 @@ function setRaces(rows, ymd) {
     const old = raceYmd === ymd ? prev.get(x.id) : null;
     const left = x.deadline - now;
     // 起動時や取り直し時に、すでに過ぎた分の音は鳴らさない
-    x.fired5 = old && old.deadline === x.deadline ? old.fired5 : left <= WARN_MS;
-    x.fired2 = old && old.deadline === x.deadline ? old.fired2 : left <= DANGER_MS;
+    x.fired1 = old && old.deadline === x.deadline ? old.fired1 : left <= warnMs();
+    x.fired2 = old && old.deadline === x.deadline ? old.fired2 : left <= dangerMs();
+    x.resTry = old ? old.resTry || 0 : 0;
+    x.resLast = old ? old.resLast || 0 : 0;
     return x;
   });
   raceYmd = ymd;
   renderRaceRows();
+  renderVenueBar();
   ensureVenueTabs();
   tick();
+}
+
+// ---- 競馬場の絞り込みと、天気・馬場 ----
+function renderVenueBar() {
+  const bar = $('venueBar');
+  bar.textContent = '';
+  const venues = [...new Set(races.map((x) => x.venue))];
+  for (const v of venues) {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    const on = !isHiddenVenue(v);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.title = on ? 'クリックで、この競馬場を一覧と知らせから外します' : 'クリックで、この競馬場を一覧に戻します';
+    const name = document.createElement('span');
+    name.textContent = v;
+    b.appendChild(name);
+    const i = venueInfo[v];
+    if (i && (i.weather || i.turf || i.dirt)) {
+      const info = document.createElement('span');
+      info.className = 'info';
+      info.textContent = [i.weather, i.turf ? `芝 ${BABA[i.turf] || i.turf}` : '', i.dirt ? `ダ ${BABA[i.dirt] || i.dirt}` : '']
+        .filter(Boolean).join('　');
+      b.appendChild(info);
+    }
+    b.addEventListener('click', () => {
+      if (isHiddenVenue(v)) state.hiddenVenues = state.hiddenVenues.filter((n) => n !== v);
+      else state.hiddenVenues.push(v);
+      save();
+      renderVenueBar();
+      lastOrderSig = '';
+      tick();
+    });
+    bar.appendChild(b);
+  }
+}
+
+// ---- 結果（1〜3着と払戻金） ----
+function resultMap(ymd) {
+  if (state.results.ymd !== ymd) { state.results = { ymd, map: {} }; save(); }
+  return state.results.map;
+}
+const yen = (n) => `${Number(n).toLocaleString('ja-JP')}円`;
+function payLine(kind, list, sep) {
+  return `${kind} ${list.map((p) => `${p.nums.join(sep)} ${yen(p.yen)}`).join('、')}`;
+}
+function showResult(x) {
+  if (!x.resEl) return;
+  const r = raceYmd ? resultMap(raceYmd)[x.id] : null;
+  x.resEl.textContent = '';
+  x.resEl.title = '';
+  if (!r) return;
+  const top = document.createElement('b');
+  top.textContent = r.top.map((t) => `${t.rank}着 ${t.num}`).join('　');
+  x.resEl.appendChild(top);
+  const short = ['単勝', '馬連', '3連複', '3連単'].filter((k) => r.pay[k])
+    .map((k) => `${k} ${r.pay[k].map((p) => yen(p.yen)).join('・')}`).join('　');
+  x.resEl.appendChild(document.createTextNode(short ? `　${short}` : ''));
+  const lines = [r.top.map((t) => `${t.rank}着 ${t.num} ${t.name}`).join(' ／ ')];
+  for (const k of ['単勝', '複勝', '枠連', '馬連', 'ワイド', '馬単', '3連複', '3連単']) {
+    if (r.pay[k]) lines.push(payLine(k, r.pay[k], k === '馬単' || k === '3連単' ? '→' : '-'));
+  }
+  x.resEl.title = lines.join('\n');
+}
+let resBusy = false;
+async function resultPump() {
+  if (resBusy || !raceYmd) return;
+  const map = resultMap(raceYmd);
+  const now = Date.now();
+  const cand = races
+    .filter((x) => hasRaceId(x) && !map[x.id] && now >= x.post + RESULT_WAIT_MS
+      && (x.resTry || 0) < RESULT_MAX_TRY && now - (x.resLast || 0) >= RESULT_RETRY_MS)
+    .sort((a, b) => a.post - b.post)[0];
+  if (!cand) return;
+  resBusy = true;
+  cand.resLast = now;
+  cand.resTry = (cand.resTry || 0) + 1;
+  const ymd = raceYmd;
+  try {
+    const r = await window.keiba.fetchResult(cand.id);
+    if (r && r.ok && ymd === raceYmd) {
+      resultMap(ymd)[cand.id] = { top: r.top, pay: r.pay };
+      save();
+      const cur = races.find((x) => x.id === cand.id);
+      if (cur) showResult(cur);
+    }
+  } catch (_e) { /* 次の回でまた試す */ } finally {
+    resBusy = false;
+  }
+}
+
+// ---- 出馬表・オッズ・結果を中央の枠で開く ----
+function openRacePage(kind, x) {
+  const url = kind === 'odds' ? `${NETKEIBA}/odds/index.html?race_id=${x.id}`
+    : kind === 'result' ? `${NETKEIBA}/race/result.html?race_id=${x.id}`
+      : `${NETKEIBA}/race/shutuba.html?race_id=${x.id}`;
+  let t = state.tabs.find((tab) => tab.part === 'web');
+  if (!t) {
+    t = { id: newTabId(), label: '出馬表', url, part: 'web' };
+    state.tabs.push(t);
+  }
+  t.url = url;
+  save();
+  const wv = tabViews.get(t.id);
+  if (wv) {
+    if (wv._ready) safe(wv, (w) => w.loadURL(url));
+    else wv.setAttribute('src', url);
+  }
+  activateTab(t.id);
 }
 
 function renderRaceRows() {
@@ -241,13 +374,30 @@ function renderRaceRows() {
     rem.className = 'rem';
     const post = document.createElement('div');
     post.className = 'post';
-    post.textContent = `発走 ${x.time}　締切 ${fmtClock(x.deadline)}`;
-    el.append(who, name, rem, post);
+    const when = document.createElement('span');
+    when.textContent = `発走 ${x.time}　締切 ${fmtClock(x.deadline)}`;
+    post.appendChild(when);
+    const acts = post;
+    if (hasRaceId(x)) {
+      for (const [kind, label, cls] of [['shutuba', '出馬表', ''], ['odds', 'オッズ', ''], ['result', '結果', 'bRes']]) {
+        const b = document.createElement('button');
+        b.textContent = label;
+        if (cls) b.className = cls;
+        b.title = `${x.venue}${x.r}Rの${label}を中央の枠で開く`;
+        b.addEventListener('click', (e) => { e.stopPropagation(); openRacePage(kind, x); });
+        acts.appendChild(b);
+      }
+    }
+    const res = document.createElement('div');
+    res.className = 'res';
+    el.append(who, name, rem, post, res);
     el.title = 'クリックで、名前にこの競馬場が入ったタブを開きます';
     el.addEventListener('click', () => activateVenueTab(x.venue));
     x.el = el;
     x.remEl = rem;
+    x.resEl = res;
     x.cls = '';
+    showResult(x);
   }
   lastOrderSig = '';
 }
@@ -265,8 +415,8 @@ function raceStatus(x, now) {
   if (now >= x.post) return 'started';
   if (now >= x.deadline) return 'closed';
   const left = x.deadline - now;
-  if (left <= DANGER_MS) return 'danger';
-  if (left <= WARN_MS) return 'warn';
+  if (dangerMs() > 0 && left <= dangerMs()) return 'danger';
+  if (warnMs() > 0 && left <= warnMs()) return 'warn';
   return 'open';
 }
 
@@ -287,16 +437,17 @@ function tick() {
     else if (st === 'closed') x.remEl.textContent = '締切済み';
     else x.remEl.textContent = fmtRemain(x.deadline - now);
 
-    if (order[st] === 0 && (!next || x.deadline < next.deadline)) next = x;
+    const hidden = isHiddenVenue(x.venue);
+    if (!hidden && order[st] === 0 && (!next || x.deadline < next.deadline)) next = x;
 
     const left = x.deadline - now;
-    if (!x.fired5 && left <= WARN_MS && left > 0) { x.fired5 = true; beep(1); }
-    if (!x.fired2 && left <= DANGER_MS && left > 0) { x.fired2 = true; beep(2); }
+    if (!x.fired1 && warnMs() > 0 && left <= warnMs() && left > 0) { x.fired1 = true; if (!hidden) alertRace(x, 1); }
+    if (!x.fired2 && dangerMs() > 0 && left <= dangerMs() && left > 0) { x.fired2 = true; if (!hidden) alertRace(x, 2); }
   }
 
   // 並び順：締切の近い順 → 締切済み → 発走済み
   const sorted = races
-    .filter((x) => !(state.hideDone && x.cls === 'started'))
+    .filter((x) => !isHiddenVenue(x.venue) && !(state.hideDone && x.cls === 'started'))
     .sort((a, b) => (order[a.cls] - order[b.cls]) || (a.deadline - b.deadline) || (a.r - b.r));
   const sig = sorted.map((x) => x.id).join(',');
   if (sig !== lastOrderSig) {
@@ -305,7 +456,7 @@ function tick() {
     if (!sorted.length) {
       const e = document.createElement('div');
       e.className = 'empty';
-      e.textContent = races.length ? '表示するレースがありません。' : 'この日のレースがまだありません。「更新」か「手入力」を使ってください。';
+      e.textContent = races.length ? '表示するレースがありません（競馬場の絞り込みか、「発走済みを隠す」を確かめてください）。' : 'この日のレースがまだありません。「更新」か「手入力」を使ってください。';
       list.appendChild(e);
     } else {
       for (const x of sorted) list.appendChild(x.el);
@@ -320,7 +471,7 @@ function tick() {
     $('nSub').textContent = `締切 ${fmtClock(next.deadline)}（発走 ${next.time}）`;
     box.className = 'next' + (next.cls === 'warn' ? ' warn' : next.cls === 'danger' ? ' danger' : '');
   } else {
-    $('nRace').textContent = races.length ? '本日の発売は終わりました' : '—';
+    $('nRace').textContent = races.length ? '締切前のレースはありません' : '—';
     $('nTime').textContent = '--:--';
     $('nSub').textContent = '';
     box.className = 'next';
@@ -349,11 +500,45 @@ function beep(kind) {
   } catch (_e) { /* 音が出せなくても続ける */ }
 }
 
+// ---- 読み上げ ----
+function voiceList() {
+  try { return window.speechSynthesis ? window.speechSynthesis.getVoices() : []; } catch (_e) { return []; }
+}
+function pickVoice() {
+  const vs = voiceList();
+  return vs.find((v) => v.voiceURI === state.speech.voice) || vs.find((v) => /^ja/i.test(v.lang)) || null;
+}
+function speechText(x, min) {
+  return String(state.speech.text || SPEECH_TEXT)
+    .replace(/\{場\}/g, x.venue).replace(/\{R\}/g, String(x.r))
+    .replace(/\{名\}/g, x.name || '').replace(/\{分\}/g, String(min));
+}
+function speak(text) {
+  try {
+    if (!window.speechSynthesis || !text) return false;
+    const u = new SpeechSynthesisUtterance(text);
+    const v = pickVoice();
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'ja-JP';
+    u.rate = clamp(+state.speech.rate || 1, 0.5, 2);
+    u.pitch = clamp(Number.isFinite(+state.speech.pitch) ? +state.speech.pitch : 1, 0, 2);
+    u.volume = clamp(Number.isFinite(+state.speech.volume) ? +state.speech.volume : 1, 0, 1);
+    window.speechSynthesis.speak(u);
+    return true;
+  } catch (_e) { return false; }
+}
+function alertRace(x, kind) {
+  beep(kind);
+  if (!state.speak) return;
+  const min = kind === 2 ? state.alert2 : state.alert1;
+  setTimeout(() => speak(speechText(x, min)), state.beep ? (kind === 2 ? 800 : 350) : 0);
+}
+
 let loading = false;
 async function loadRaces(ymd, opts) {
   const o = opts || {};
   const msg = $('raceMsg');
   if (state.manual[ymd] && state.manual[ymd].length) {
+    venueInfo = {};
     setRaces(state.manual[ymd], ymd);
     msg.textContent = '手入力の時刻で固定しています（「手入力」→「自動取得に戻す」で解除）。';
     return;
@@ -367,6 +552,11 @@ async function loadRaces(ymd, opts) {
     const rows = res && res.ok ? rowsFromFetch(res.rows) : [];
     if (inputToYmd($('date').value) !== ymd) return; // 待っている間に日付を変えた
     if (rows.length) {
+      venueInfo = {};
+      for (const v of (res.venues || [])) {
+        const name = VENUES[v.code];
+        if (name) venueInfo[name] = { weather: v.weather || '', turf: v.turf || '', dirt: v.dirt || '' };
+      }
       setRaces(rows, ymd);
       msg.textContent = '';
     } else if (raceYmd === ymd && races.length) {
@@ -392,11 +582,6 @@ function setupRaces() {
     if (/^\d{8}$/.test(ymd)) loadRaces(ymd);
   });
   $('btnRefresh').addEventListener('click', () => loadRaces(inputToYmd(date.value)));
-
-  $('chkBeep').checked = !!state.beep;
-  $('chkBeep').addEventListener('change', (e) => { state.beep = e.target.checked; save(); if (state.beep) beep(1); });
-  $('chkHide').checked = !!state.hideDone;
-  $('chkHide').addEventListener('change', (e) => { state.hideDone = e.target.checked; save(); lastOrderSig = ''; tick(); });
 
   // 手入力
   const editor = $('editor');
@@ -424,6 +609,7 @@ function setupRaces() {
   });
 
   setInterval(tick, 250);
+  setInterval(resultPump, 5000);
   let shownToday = todayYmd();
   setInterval(() => {
     const ymd = inputToYmd(date.value);
@@ -514,7 +700,8 @@ function renameTab(t, el, label) {
 function ensureTabView(t) {
   let wv = tabViews.get(t.id);
   if (wv) return wv;
-  wv = makeWebview('persist:claude', t.url || CLAUDE_HOME);
+  // 出馬表・オッズのタブは、Claudeとは別の保存領域で開く
+  wv = makeWebview(t.part === 'web' ? 'persist:web' : 'persist:claude', t.url || CLAUDE_HOME);
   wv.className = 'off';
   $('cViews').appendChild(wv);
   attachErrorBox($('cViews'), wv);
@@ -596,7 +783,11 @@ function setupCenter() {
   $('cZoomIn').addEventListener('click', () => zoom(0.1));
 }
 
-// ---------- 右上：映像 ----------
+// ---------- 左上：映像 ----------
+function applyFold() {
+  $('video').classList.toggle('folded', !!state.videoFolded);
+  $('vFold').textContent = state.videoFolded ? '▼' : '▲';
+}
 let videoView = null;
 let videoMuted = false;
 function renderFavs() {
@@ -681,10 +872,6 @@ function setupVideo() {
     renderFavs();
   });
 
-  const applyFold = () => {
-    $('video').classList.toggle('folded', !!state.videoFolded);
-    $('vFold').textContent = state.videoFolded ? '▼' : '▲';
-  };
   $('vFold').addEventListener('click', () => { state.videoFolded = !state.videoFolded; save(); applyFold(); });
   applyFold();
 }
@@ -782,21 +969,184 @@ async function setupUpdate() {
   });
 }
 
+// ---------- 配置の切り替え ----------
+function normalizeLayout() {
+  // 画面より広い値は直す
+  state.left = clamp(Math.round(state.left), 300, Math.min(900, Math.max(300, window.innerWidth - 700)));
+  state.right = clamp(Math.round(state.right), 360, Math.max(360, window.innerWidth - state.left - 320));
+  state.videoH = clamp(Math.round(state.videoH), 140, Math.max(140, window.innerHeight - 260));
+}
+function builtinLayouts() {
+  const W = window.innerWidth;
+  const big = clamp(Math.round(W * 0.4), 480, 900);
+  return [
+    { name: '標準', left: 480, right: 820, videoH: 330, videoFolded: false },
+    { name: '映像を大きく', left: big, right: clamp(Math.round(W * 0.27), 360, 820), videoH: Math.round(big * 9 / 16) + 64, videoFolded: false },
+    { name: '即PATを広く', left: 380, right: clamp(Math.round(W * 0.45), 600, 1300), videoH: 270, videoFolded: false },
+    { name: 'Claudeを広く', left: 340, right: 520, videoH: 240, videoFolded: true },
+  ];
+}
+function allLayouts() { return builtinLayouts().concat(state.layouts); }
+function applyLayout(l) {
+  state.left = l.left;
+  state.right = l.right;
+  state.videoH = l.videoH;
+  state.videoFolded = !!l.videoFolded;
+  normalizeLayout();
+  setLayoutVars();
+  applyFold();
+  save();
+}
+function renderLayoutSel() {
+  const sel = $('layoutSel');
+  sel.textContent = '';
+  const head = document.createElement('option');
+  head.value = '';
+  head.textContent = '配置を選ぶ…';
+  sel.appendChild(head);
+  allLayouts().forEach((l, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = l.name;
+    sel.appendChild(o);
+  });
+}
+function renderLayoutList() {
+  const box = $('loList');
+  box.textContent = '';
+  state.layouts.forEach((l, i) => {
+    const row = document.createElement('div');
+    row.className = 'lo';
+    const name = document.createElement('span');
+    name.textContent = l.name;
+    const del = document.createElement('button');
+    del.textContent = '消す';
+    del.addEventListener('click', () => { state.layouts.splice(i, 1); save(); renderLayoutList(); renderLayoutSel(); });
+    row.append(name, del);
+    box.appendChild(row);
+  });
+}
+
+// ---------- 設定 ----------
+function renderVoices() {
+  const sel = $('spVoice');
+  const vs = voiceList().slice().sort((a, b) => (/^ja/i.test(b.lang) - /^ja/i.test(a.lang)) || a.name.localeCompare(b.name));
+  sel.textContent = '';
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = '自動（日本語の声）';
+  sel.appendChild(auto);
+  for (const v of vs) {
+    const o = document.createElement('option');
+    o.value = v.voiceURI;
+    o.textContent = `${v.name}（${v.lang}）`;
+    sel.appendChild(o);
+  }
+  sel.value = vs.some((v) => v.voiceURI === state.speech.voice) ? state.speech.voice : '';
+  $('spMsg').textContent = vs.length ? '' : 'このPCで使える声が見つかりません。Windowsの設定で音声を追加すると選べるようになります。';
+}
+function setupSettings() {
+  const panel = $('settings');
+  const refire = () => {
+    // 知らせる時刻を変えたとき、もう過ぎている分は鳴らさない
+    const now = Date.now();
+    for (const x of races) {
+      const left = x.deadline - now;
+      x.fired1 = left <= warnMs();
+      x.fired2 = left <= dangerMs();
+    }
+    tick();
+  };
+  const showAlerts = () => { $('setA1').value = state.alert1; $('setA2').value = state.alert2; };
+  const readAlerts = () => {
+    const n = (v) => clamp(Math.round(+v) || 0, 0, 60);
+    let a = n($('setA1').value), b = n($('setA2').value);
+    if (a < b) [a, b] = [b, a];   // 1回目のほうを早い時刻にそろえる
+    if (a === b) b = 0;
+    state.alert1 = a;
+    state.alert2 = b;
+    save();
+    showAlerts();
+    refire();
+  };
+  $('setA1').addEventListener('change', readAlerts);
+  $('setA2').addEventListener('change', readAlerts);
+
+  $('chkBeep').checked = !!state.beep;
+  $('chkBeep').addEventListener('change', (e) => { state.beep = e.target.checked; save(); if (state.beep) beep(1); });
+  $('chkSpeak').checked = !!state.speak;
+  $('chkSpeak').addEventListener('change', (e) => { state.speak = e.target.checked; save(); });
+  $('chkHide').checked = !!state.hideDone;
+  $('chkHide').addEventListener('change', (e) => { state.hideDone = e.target.checked; save(); lastOrderSig = ''; tick(); });
+
+  const showSpeech = () => {
+    $('spRate').value = state.speech.rate;
+    $('spPitch').value = state.speech.pitch;
+    $('spVol').value = state.speech.volume;
+    $('spRateV').textContent = (+state.speech.rate).toFixed(1);
+    $('spPitchV').textContent = (+state.speech.pitch).toFixed(1);
+    $('spVolV').textContent = `${Math.round(state.speech.volume * 100)}%`;
+    $('spText').value = state.speech.text;
+  };
+  $('spVoice').addEventListener('change', (e) => { state.speech.voice = e.target.value; save(); });
+  for (const [id, key] of [['spRate', 'rate'], ['spPitch', 'pitch'], ['spVol', 'volume']]) {
+    $(id).addEventListener('input', (e) => { state.speech[key] = +e.target.value; save(); showSpeech(); });
+  }
+  $('spText').addEventListener('change', (e) => { state.speech.text = e.target.value.trim() || SPEECH_TEXT; save(); showSpeech(); });
+  $('spReset').addEventListener('click', () => { state.speech.text = SPEECH_TEXT; save(); showSpeech(); });
+  $('spTest').addEventListener('click', () => {
+    state.speech.text = $('spText').value.trim() || SPEECH_TEXT;
+    save();
+    const sample = races.find((x) => !isHiddenVenue(x.venue)) || { venue: '中山', r: 11, name: 'テスト' };
+    try { window.speechSynthesis.cancel(); } catch (_e) { /* 無くてもよい */ }
+    if (!speak(speechText(sample, state.alert1 || 5))) $('spMsg').textContent = 'このPCでは読み上げを使えませんでした。';
+  });
+  try { window.speechSynthesis.addEventListener('voiceschanged', renderVoices); } catch (_e) { /* 無くてもよい */ }
+
+  renderLayoutSel();
+  $('layoutSel').addEventListener('change', (e) => {
+    const l = allLayouts()[Number(e.target.value)];
+    if (e.target.value !== '' && l) applyLayout(l);
+    e.target.value = '';
+  });
+  $('loSave').addEventListener('click', () => {
+    const name = $('loName').value.trim().slice(0, 12);
+    if (!name) { $('loMsg').textContent = '名前を入れてください。'; return; }
+    if (builtinLayouts().some((l) => l.name === name)) { $('loMsg').textContent = 'その名前は初めからある配置に使われています。'; return; }
+    const l = { name, left: state.left, right: state.right, videoH: state.videoH, videoFolded: !!state.videoFolded };
+    const i = state.layouts.findIndex((x) => x.name === name);
+    if (i >= 0) state.layouts[i] = l; else state.layouts.push(l);
+    save();
+    $('loName').value = '';
+    $('loMsg').textContent = `「${name}」として登録しました。左下の「配置を選ぶ」から呼び出せます。`;
+    renderLayoutList();
+    renderLayoutSel();
+  });
+
+  $('btnSettings').addEventListener('click', () => {
+    showAlerts();
+    showSpeech();
+    renderVoices();
+    renderLayoutList();
+    $('loMsg').textContent = '';
+    panel.hidden = false;
+  });
+  $('setClose').addEventListener('click', () => { panel.hidden = true; });
+}
+
 // ---------- 起動 ----------
 function init() {
-  // 画面より広い保存値は直す
-  state.left = clamp(state.left, 300, Math.min(900, Math.max(300, window.innerWidth - 700)));
-  state.right = clamp(state.right, 360, Math.max(360, window.innerWidth - state.left - 320));
-  state.videoH = clamp(state.videoH, 140, Math.max(140, window.innerHeight - 260));
+  normalizeLayout();
   setLayoutVars();
   setupSplitters();
   setupCenter();
   setupVideo();
   setupIpat();
+  setupSettings();
   setupRaces();
   setupUpdate();
 }
 window.addEventListener('DOMContentLoaded', init);
 
 // テスト用（画面の外からは使わない）
-window.__kw = { parseManual, rowsFromFetch, fmtRemain, raceStatus, buildRace, normalizeUrl, isLoginLike, state };
+window.__kw = { parseManual, rowsFromFetch, fmtRemain, raceStatus, buildRace, normalizeUrl, isLoginLike, speechText, state };

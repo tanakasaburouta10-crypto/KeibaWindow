@@ -28,6 +28,57 @@ module.exports = (getWin) => {
       }
     })`);
     fs.writeFileSync(path.join(out, 'info1.json'), JSON.stringify(info1, null, 1));
+    // 0.4.0 で足した機能の確認
+    const feat = await js(`(async () => {
+      const o = {};
+      const wait = (ms) => new Promise(r => setTimeout(r, ms));
+      o.venueBar = [...document.querySelectorAll('#venueBar .chip')].map(b => b.innerText.replace(/\\s+/g, ' ') + ' [' + b.getAttribute('aria-pressed') + ']');
+      o.results = [...document.querySelectorAll('#raceList .race')].map(e => e.querySelector('.who').innerText + ' => ' + e.querySelector('.res').innerText + ' || ' + e.querySelector('.res').title.replace(/\\n/g, ' / '));
+      o.buttons = [...document.querySelectorAll('#raceList .race')].slice(0, 2).map(e => [...e.querySelectorAll('.post button')].map(b => b.innerText + (getComputedStyle(b).display === 'none' ? '(隠)' : '')).join(','));
+      // 出馬表を開く
+      [...document.querySelectorAll('#raceList .race')].find(e => e.innerText.includes('有馬記念')).querySelector('.post button').click();
+      await wait(300);
+      o.tabsAfterOpen = [...document.querySelectorAll('.tab')].map(e => e.className.includes('active') ? '*' + e.innerText : e.innerText);
+      o.raceTab = window.__kw.state.tabs.filter(t => t.part === 'web');
+      o.raceView = [...document.querySelectorAll('#cViews webview')].map(w => w.getAttribute('partition') + ' ' + w.getAttribute('src'));
+      // 競馬場の絞り込み
+      document.querySelectorAll('#venueBar .chip')[1].click();
+      await wait(400);
+      o.afterFilter = [...document.querySelectorAll('#raceList .race .who')].map(e => e.innerText);
+      o.nextAfterFilter = document.getElementById('nRace').innerText;
+      document.querySelectorAll('#venueBar .chip')[1].click();
+      await wait(400);
+      // 知らせる時刻
+      document.getElementById('btnSettings').click();
+      const a1 = document.getElementById('setA1'), a2 = document.getElementById('setA2');
+      o.alertsBefore = [a1.value, a2.value, [...document.querySelectorAll('#raceList .race')].map(e => e.className).join('|')];
+      a1.value = '3'; a2.value = '10'; a2.dispatchEvent(new Event('change'));
+      await wait(400);
+      o.alertsAfter = [a1.value, a2.value, window.__kw.state.alert1, window.__kw.state.alert2, [...document.querySelectorAll('#raceList .race')].map(e => e.className).join('|')];
+      // 読み上げの文
+      const st = document.getElementById('spText'); st.value = '{場}の{R}レース「{名}」、あと{分}分'; st.dispatchEvent(new Event('change'));
+      o.speech = window.__kw.speechText({ venue: '中山', r: 11, name: '有馬記念' }, 10);
+      o.voices = document.getElementById('spVoice').options.length + ' / ' + document.getElementById('spMsg').innerText;
+      document.getElementById('spTest').click();
+      // 配置
+      const before = [window.__kw.state.left, window.__kw.state.right, window.__kw.state.videoH, window.__kw.state.videoFolded];
+      document.getElementById('loName').value = 'テスト配置'; document.getElementById('loSave').click();
+      const sel = document.getElementById('layoutSel');
+      o.layoutOptions = [...sel.options].map(x => x.textContent);
+      sel.value = '2'; sel.dispatchEvent(new Event('change'));
+      await wait(300);
+      o.layoutPat = [window.__kw.state.left, window.__kw.state.right, window.__kw.state.videoH, window.__kw.state.videoFolded];
+      o.loList = document.getElementById('loList').innerText.replace(/\\s+/g, ' ');
+      o.before = before;
+      return o;
+    })()`);
+    fs.writeFileSync(path.join(out, 'feat.json'), JSON.stringify(feat, null, 1));
+    await shot('shot-settings.png');
+    await js(`(async () => { document.getElementById('setClose').click(); const sel = document.getElementById('layoutSel'); sel.value = '1'; sel.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 500)); })()`);
+    await shot('shot-layout-video.png');
+    await js(`(() => { const sel = document.getElementById('layoutSel'); sel.value = '0'; sel.dispatchEvent(new Event('change')); })()`);
+    await wait(500);
+    await shot('shot-main.png');
     // IDの保存まわり（にせの番号で確かめ、最後に消す）
     const cred = await js(`(async () => {
       const k = window.keiba, out = {};

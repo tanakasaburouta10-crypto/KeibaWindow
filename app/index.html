@@ -41,6 +41,7 @@
           <button id="btnRefresh" title="発走時刻を取り直す">更新</button>
           <button id="btnEdit" title="発走時刻を手で入力する">手入力</button>
         </div>
+        <div id="venueBar" class="venuebar"></div>
         <div id="raceMsg" class="msg"></div>
       </header>
 
@@ -56,13 +57,63 @@
       <div id="raceList" class="racelist"></div>
 
       <footer class="lfoot">
-        <label><input type="checkbox" id="chkBeep"> 締切の5分前と2分前に音</label>
-        <label><input type="checkbox" id="chkHide"> 発走済みを隠す</label>
-        <span class="muted small">締切＝発走1分前</span>
+        <button id="btnSettings" title="知らせる時刻、読み上げ、配置の登録など">設定</button>
+        <select id="layoutSel" title="画面の配置を切り替える"></select>
         <span class="grow"></span>
         <span id="verMsg" class="muted small"></span>
         <button id="btnUpdate" class="primary" hidden title="アプリを再起動して新しい版にする">再起動して更新</button>
       </footer>
+
+      <div id="settings" class="editor settings" hidden>
+        <div class="etitle">設定</div>
+
+        <div class="sgroup">
+          <div class="slabel">締切の知らせ</div>
+          <div class="row">
+            <label>1回目 <input type="number" id="setA1" min="0" max="60" step="1"> 分前</label>
+            <label>2回目 <input type="number" id="setA2" min="0" max="60" step="1"> 分前</label>
+            <span class="muted small">0にすると知らせません</span>
+          </div>
+          <div class="row">
+            <label><input type="checkbox" id="chkBeep"> 音を鳴らす</label>
+            <label><input type="checkbox" id="chkSpeak"> 声で読み上げる</label>
+          </div>
+        </div>
+
+        <div class="sgroup">
+          <div class="slabel">読み上げの声</div>
+          <div class="row"><label for="spVoice">声</label><select id="spVoice" class="grow"></select></div>
+          <div class="row">
+            <label for="spRate">速さ</label><input type="range" id="spRate" min="0.5" max="2" step="0.1"><span id="spRateV" class="muted small num"></span>
+            <label for="spPitch">高さ</label><input type="range" id="spPitch" min="0" max="2" step="0.1"><span id="spPitchV" class="muted small num"></span>
+            <label for="spVol">音量</label><input type="range" id="spVol" min="0" max="1" step="0.05"><span id="spVolV" class="muted small num"></span>
+          </div>
+          <div class="row"><label for="spText">読む文</label><input id="spText" class="grow" spellcheck="false"></div>
+          <div class="muted small">{場}＝競馬場　{R}＝レース番号　{名}＝レース名　{分}＝締切までの分</div>
+          <div class="row">
+            <button id="spTest">試しに再生</button>
+            <button id="spReset">文を初めの形に戻す</button>
+          </div>
+          <div id="spMsg" class="msg"></div>
+        </div>
+
+        <div class="sgroup">
+          <div class="slabel">一覧</div>
+          <label><input type="checkbox" id="chkHide"> 発走済みのレースを隠す</label>
+        </div>
+
+        <div class="sgroup">
+          <div class="slabel">配置の登録</div>
+          <div class="row">
+            <input id="loName" class="grow" maxlength="12" placeholder="名前（例：重賞の日）" spellcheck="false">
+            <button id="loSave">今の配置を登録</button>
+          </div>
+          <div id="loList" class="lolist"></div>
+          <div id="loMsg" class="msg"></div>
+        </div>
+
+        <div class="row"><button id="setClose" class="primary">閉じる</button></div>
+      </div>
 
       <div id="editor" class="editor" hidden>
         <div class="etitle">発走時刻の手入力</div>
