@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 module.exports = (getWin) => {
   const out = process.env.KEIBA_TEST;
+  const NAR = process.env.KEIBA_VARIANT === 'nar';
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   // Linuxの確認環境には鍵の保管庫が無いので、確認のときだけ簡易の暗号化を使う（Windowsでは使わない）
   try { require('electron').safeStorage.setUsePlainTextEncryption(true); } catch (e) { /* Linux以外では無い */ }
@@ -28,8 +29,8 @@ module.exports = (getWin) => {
       }
     })`);
     fs.writeFileSync(path.join(out, 'info1.json'), JSON.stringify(info1, null, 1));
-    // 0.4.0 で足した機能の確認
-    const feat = await js(`(async () => {
+    // 0.4.0 で足した機能の確認（見本は中央競馬のレース）
+    const feat = NAR ? { skipped: 'nar' } : await js(`(async () => {
       const o = {};
       const wait = (ms) => new Promise(r => setTimeout(r, ms));
       o.venueBar = [...document.querySelectorAll('#venueBar .chip')].map(b => b.innerText.replace(/\\s+/g, ' ') + ' [' + b.getAttribute('aria-pressed') + ']');
@@ -78,9 +79,10 @@ module.exports = (getWin) => {
       const o = {};
       const wait = (ms) => new Promise(r => setTimeout(r, ms));
       const rowsText = () => [...document.querySelectorAll('#raceList .race')].map(e => e.querySelector('.who').innerText + ' ' + e.querySelector('.post span').innerText.replace(/\\s+/g, ' '));
-      document.getElementById('orgNar').click();
-      await wait(900);
+      o.variant = [window.keiba.variant, document.title, document.getElementById('orgTag').innerText, document.getElementById('voteTitle').innerText, document.body.className];
+      o.settingsShown = ['dlJra', 'dlNankan', 'dlNar', 'spatHome'].map(id => id + ':' + (document.getElementById(id).offsetParent !== null || getComputedStyle(document.getElementById(id).closest('label, .sgroup')).display !== 'none'));
       o.rows = rowsText();
+      if (window.keiba.variant === 'nar') {
       o.venueBar = [...document.querySelectorAll('#venueBar .chip')].map(b => b.innerText.replace(/\\s+/g, ' '));
       o.msg = document.getElementById('raceMsg').innerText;
       const d = document.getElementById('dlNar'); d.value = '4'; d.dispatchEvent(new Event('change'));
@@ -90,16 +92,13 @@ module.exports = (getWin) => {
       kochi.querySelector('.post button').click();
       await wait(300);
       o.narTab = window.__kw.state.tabs.filter(t => t.part === 'web').map(t => t.url);
-      document.getElementById('vpSpat').click();
-      await wait(400);
+      }
       o.vote = [...document.querySelectorAll('#iViews webview')].map(w => w.getAttribute('partition') + ' ' + w.getAttribute('src') + ' ' + w.className);
       document.getElementById('iCred').click();
       await wait(300);
-      o.spat = [document.getElementById('iFill').hidden, document.getElementById('iCred').hidden, document.getElementById('iMsg').innerText, document.getElementById('vpSpat').getAttribute('aria-pressed'), document.getElementById('crTitle').innerText, [...document.querySelectorAll('#crFields label')].map(l => l.innerText).join('/')];
+      o.credPanel = [document.getElementById('iFill').hidden, document.getElementById('iCred').hidden, document.getElementById('iMsg').innerText, document.getElementById('crTitle').innerText, [...document.querySelectorAll('#crFields label')].map(l => l.innerText).join('/')];
       document.getElementById('crClose').click();
-      document.getElementById('vpIpat').click();
-      await wait(300);
-      o.ipat = [document.getElementById('iFill').hidden, document.getElementById('iMsg').innerText, [...document.querySelectorAll('#iViews webview')].map(w => w.className).join(',')];
+      if (!document.getElementById('settings') || document.getElementById('settings').hidden) document.getElementById('btnSettings').click();
       // 自分の音：短いWAVを作って保存・読み込み・消去
       const n = 800, buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
       const str = (off, t) => [...t].forEach((c, i) => dv.setUint8(off + i, c.charCodeAt(0)));
@@ -130,40 +129,39 @@ module.exports = (getWin) => {
     await js(`(() => { const sel = document.getElementById('layoutSel'); sel.value = '0'; sel.dispatchEvent(new Event('change')); })()`);
     await wait(500);
     await shot('shot-main.png');
-    // IDの保存まわり（にせの番号で確かめ、最後に消す）
+    // IDの保存まわり（にせの番号で確かめ、最後に消す）。扱うサイトはアプリの種類で決まる
+    const ud = require('electron').app.getPath('userData');
+    const mine = NAR ? 'spat4' : 'ipat';
+    const other = NAR ? 'ipat' : 'spat4';
+    const good = NAR ? { memberNo: '1234567890', userId: 'user1234' } : { inetId: 'AB12CD34', memberNo: '12345678', pars: '9876' };
+    const bad = NAR ? { memberNo: '12ab', userId: '' } : { inetId: 'abc', memberNo: '', pars: '' };
     const cred = await js(`(async () => {
       const k = window.keiba, out = {};
-      out.before = await k.credStatus('ipat');
-      out.badInet = await k.credSave('ipat', { inetId: 'abc', memberNo: '', pars: '' });
-      out.badPars = await k.credSave('ipat', { inetId: '', memberNo: '', pars: '12a4' });
-      out.empty = await k.credSave('ipat', { inetId: '', memberNo: '', pars: '' });
-      out.save = await k.credSave('ipat', { inetId: 'AB12CD34', memberNo: '12345678', pars: '9876' });
-      out.after = await k.credStatus('ipat');
+      out.before = await k.credStatus(${JSON.stringify(mine)});
+      out.bad = await k.credSave(${JSON.stringify(mine)}, ${JSON.stringify(bad)});
+      out.empty = await k.credSave(${JSON.stringify(mine)}, {});
+      out.save = await k.credSave(${JSON.stringify(mine)}, ${JSON.stringify(good)});
+      out.after = await k.credStatus(${JSON.stringify(mine)});
+      // もう一方のサイトを指定しても、このアプリのサイトとして扱われる（別のファイルはできない）
+      out.otherStatus = await k.credStatus(${JSON.stringify(other)});
       const wv = document.querySelector('#iViews webview');
-      out.fill = await k.credFill('ipat', wv.getWebContentsId());
+      out.fill = await k.credFill(${JSON.stringify(mine)}, wv.getWebContentsId());
       const cv = document.querySelector('#cViews webview');
-      out.fillWrongPane = await k.credFill('ipat', cv.getWebContentsId());
-      // SPAT4 は別のファイルに保存する
-      out.spatBad = await k.credSave('spat4', { memberNo: '12ab', userId: '' });
-      out.spatSave = await k.credSave('spat4', { memberNo: '1234567890', userId: 'user1234' });
-      out.spatStatus = await k.credStatus('spat4');
-      out.spatFillOnIpat = await k.credFill('spat4', wv.getWebContentsId());
+      out.fillWrongPane = await k.credFill(${JSON.stringify(mine)}, cv.getWebContentsId());
       document.getElementById('iCred').click();
       await new Promise(r => setTimeout(r, 400));
       out.panelMsg = document.getElementById('crMsg').textContent;
       out.fillBtnDisabled = document.getElementById('iFill').disabled;
       return out;
     })()`);
-    const credFilePath = path.join(require('electron').app.getPath('userData'), 'ipat-ids.bin');
-    cred.fileHasPlain = fs.existsSync(credFilePath) ? /AB12CD34|12345678|9876/.test(fs.readFileSync(credFilePath).toString('latin1')) : 'nofile';
+    const credFilePath = path.join(ud, `${mine}-ids.bin`);
+    cred.files = fs.readdirSync(ud).filter((n) => /-ids\.bin$/.test(n));
+    cred.fileHasPlain = fs.existsSync(credFilePath) ? /AB12CD34|12345678|9876|1234567890|user1234/.test(fs.readFileSync(credFilePath).toString('latin1')) : 'nofile';
     await shot('shot-cred.png');
-    cred.spatFileHasPlain = /1234567890|user1234/.test(fs.readFileSync(path.join(require('electron').app.getPath('userData'), 'spat4-ids.bin')).toString('latin1'));
-    cred.clear = await js(`window.keiba.credClear('ipat')`);
-    cred.final = await js(`window.keiba.credStatus('ipat')`);
-    cred.spatStillSaved = await js(`window.keiba.credStatus('spat4')`);
-    cred.spatClear = await js(`window.keiba.credClear('spat4')`);
-    cred.spatFinal = await js(`window.keiba.credStatus('spat4')`);
+    cred.clear = await js(`window.keiba.credClear(${JSON.stringify(mine)})`);
+    cred.final = await js(`window.keiba.credStatus(${JSON.stringify(mine)})`);
     cred.fileGone = !fs.existsSync(credFilePath);
+    cred.staleSpatFile = fs.existsSync(path.join(ud, 'spat4-ids.bin'));
     await js(`document.getElementById('crClose').click()`);
     fs.writeFileSync(path.join(out, 'cred.json'), JSON.stringify(cred, null, 1));
     if (process.env.KEIBA_TEST_URL) {

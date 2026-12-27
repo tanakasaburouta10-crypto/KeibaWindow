@@ -30,19 +30,25 @@ jobs:
       - name: Install
         working-directory: src
         run: npm ci
-      - name: Build
+      - name: Build (中央競馬用)
         working-directory: src
         run: npx electron-builder --win nsis --x64 --publish never
+      - name: Build (地方競馬用)
+        working-directory: src
+        run: npx electron-builder --win nsis --x64 --publish never --config builder-nar.json
       - name: Publish release
         working-directory: src
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          ls -la dist
-          FILES="dist/KeibaWindow-Setup-$VERSION.exe dist/KeibaWindow-Setup-$VERSION.exe.blockmap dist/latest.yml"
+          ls -la dist dist-nar
+          cat dist-nar/nar.yml
+          cat dist-nar/win-unpacked/resources/app-update.yml
+          cat dist/win-unpacked/resources/app-update.yml
+          FILES="dist/KeibaWindow-Setup-$VERSION.exe dist/KeibaWindow-Setup-$VERSION.exe.blockmap dist/latest.yml dist-nar/KeibaWindowNAR-Setup-$VERSION.exe dist-nar/KeibaWindowNAR-Setup-$VERSION.exe.blockmap dist-nar/nar.yml"
           if gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "v$VERSION" $FILES --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "v$VERSION" $FILES -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --notes "競馬ウィンドウ v$VERSION"
+            gh release create "v$VERSION" $FILES -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --notes "競馬ウィンドウ v$VERSION（中央競馬用：KeibaWindow-Setup ／ 地方競馬用：KeibaWindowNAR-Setup）"
           fi

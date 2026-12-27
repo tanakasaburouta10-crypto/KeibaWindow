@@ -1,7 +1,10 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
+const variant = process.argv.includes('--keiba-variant=nar') ? 'nar' : 'jra';
+
 contextBridge.exposeInMainWorld('keiba', {
+  variant,
   fetchRaces: (ymd, org) => ipcRenderer.invoke('races:fetch', ymd, org),
   fetchResult: (raceId, org) => ipcRenderer.invoke('result:fetch', raceId, org),
   soundSave: (slot, name, bytes) => ipcRenderer.invoke('sound:save', slot, name, bytes),

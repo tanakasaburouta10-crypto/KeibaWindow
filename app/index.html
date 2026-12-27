@@ -37,8 +37,7 @@
           <span id="clock">--:--:--</span>
           <span class="muted">PCの時計</span>
           <span class="grow"></span>
-          <label class="org" title="中央競馬のレースを一覧に出す"><input type="checkbox" id="orgJra"> 中央</label>
-          <label class="org" title="地方競馬のレースを一覧に出す"><input type="checkbox" id="orgNar"> 地方</label>
+          <span id="orgTag" class="orgtag"></span>
           <input type="date" id="date" title="開催日">
           <button id="btnRefresh" title="発走時刻を取り直す">更新</button>
           <button id="btnEdit" title="発走時刻を手で入力する">手入力</button>
@@ -98,17 +97,18 @@
         <div class="sgroup">
           <div class="slabel">締切の時刻（発走の何分前か）</div>
           <div class="row">
-            <label>中央 <input type="number" id="dlJra" min="0" max="30" step="1"> 分前</label>
-            <label>南関東 <input type="number" id="dlNankan" min="0" max="30" step="1"> 分前</label>
-            <label>ほかの地方 <input type="number" id="dlNar" min="0" max="30" step="1"> 分前</label>
+            <label class="only-jra">中央 <input type="number" id="dlJra" min="0" max="30" step="1"> 分前</label>
+            <label class="only-nar">南関東 <input type="number" id="dlNankan" min="0" max="30" step="1"> 分前</label>
+            <label class="only-nar">ほかの地方 <input type="number" id="dlNar" min="0" max="30" step="1"> 分前</label>
           </div>
-          <div class="muted small">初めの値は、即PAT（中央）が1分前、SPAT4が南関東1分前・ほかの地方2分前です。投票先に合わせて変えられます。</div>
+          <div class="muted small only-jra">初めの値は、即PATの1分前です。変えられます。</div>
+          <div class="muted small only-nar">初めの値は、SPAT4の南関東1分前・ほかの地方2分前です。投票先に合わせて変えられます。</div>
         </div>
 
-        <div class="sgroup">
+        <div class="sgroup only-nar">
           <div class="slabel">投票の枠</div>
           <div class="row"><label for="spatHome">SPAT4の最初の画面</label><input id="spatHome" class="grow" spellcheck="false"></div>
-          <div class="muted small">「SPAT4」を押したときに開くアドレスです。開けないときは、いつものSPAT4のログイン画面のアドレスを貼ってください。</div>
+          <div class="muted small">右の枠で最初に開くアドレスです。開けないときは、いつものSPAT4のログイン画面のアドレスを貼ってください。</div>
         </div>
 
         <div class="sgroup">
@@ -178,13 +178,11 @@
 
   <div class="vsplit" id="split2" title="ドラッグで幅を変える"></div>
 
-  <!-- 右：投票（即PAT／SPAT4） -->
+  <!-- 右：投票（中央競馬用は即PAT、地方競馬用はSPAT4） -->
   <section id="right">
     <div id="ipat" class="pane">
       <div class="toolbar">
-        <span class="ptitle">投票</span>
-        <button id="vpIpat" class="seg" title="中央競馬の投票（即PAT）">即PAT</button>
-        <button id="vpSpat" class="seg" title="地方競馬の投票（SPAT4）">SPAT4</button>
+        <span class="ptitle" id="voteTitle">投票</span>
         <button id="iHome" title="最初の画面へ">最初の画面</button>
         <button id="iBack" title="戻る">←</button>
         <button id="iReload" title="読み込み直す">⟳</button>

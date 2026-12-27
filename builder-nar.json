@@ -1,0 +1,48 @@
+{
+  "appId": "local.keiba.window.nar",
+  "productName": "KeibaWindowNAR",
+  "extraMetadata": {
+    "name": "keiba-window-nar",
+    "keibaVariant": "nar"
+  },
+  "directories": {
+    "output": "dist-nar"
+  },
+  "files": [
+    "main.js",
+    "preload.js",
+    "extract.js",
+    "result.js",
+    "ipatfill.js",
+    "app/**/*",
+    "package.json"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "build/icon-nar.ico"
+  },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "artifactName": "KeibaWindowNAR-Setup-${version}.exe",
+    "shortcutName": "地方競馬ウィンドウ",
+    "createDesktopShortcut": true,
+    "deleteAppDataOnUninstall": false,
+    "installerIcon": "build/icon-nar.ico",
+    "uninstallerIcon": "build/icon-nar.ico"
+  },
+  "publish": [
+    {
+      "provider": "generic",
+      "url": "https://github.com/tanakasaburouta10-crypto/KeibaWindow/releases/latest/download",
+      "channel": "nar"
+    }
+  ]
+}

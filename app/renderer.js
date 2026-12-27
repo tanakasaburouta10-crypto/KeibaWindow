@@ -1,5 +1,5 @@
 'use strict';
-/* 競馬ウィンドウ 画面側。投票の入力・購入は一切しない（即PATの画面を並べるだけ）。 */
+/* 競馬ウィンドウ 画面側。投票の入力・購入は一切しない（投票サイトの画面を並べるだけ）。 */
 
 const VENUES = {
   jra: {
@@ -68,6 +68,10 @@ const DEFAULTS = {
 
 const $ = (id) => document.getElementById(id);
 
+// どちらのアプリか：中央競馬用（即PAT）か、地方競馬用（SPAT4）か
+const VARIANT = window.keiba && window.keiba.variant === 'nar' ? 'nar' : 'jra';
+const IS_NAR = VARIANT === 'nar';
+
 // ---------- 設定の保存 ----------
 function loadState() {
   let saved = {};
@@ -89,10 +93,10 @@ function loadState() {
   if (!Array.isArray(st.hiddenVenues)) st.hiddenVenues = [];
   if (!Array.isArray(st.layouts)) st.layouts = [];
   if (!st.results || typeof st.results !== 'object' || !st.results.map) st.results = { ymd: '', map: {} };
-  st.orgs = Object.assign({}, DEFAULTS.orgs, saved.orgs || {});
+  st.orgs = { jra: !IS_NAR, nar: IS_NAR };   // アプリの種類で決まる
   st.dl = Object.assign({}, DEFAULTS.dl, saved.dl || {});
   st.sound = Object.assign({}, DEFAULTS.sound, saved.sound || {});
-  if (st.votePane !== 'spat4') st.votePane = 'ipat';
+  st.votePane = IS_NAR ? 'spat4' : 'ipat';   // アプリの種類で決まる
   st.alert1 = Number.isFinite(+st.alert1) ? +st.alert1 : 5;
   st.alert2 = Number.isFinite(+st.alert2) ? +st.alert2 : 2;
   return st;
@@ -698,10 +702,7 @@ function setupRaces() {
     if (/^\d{8}$/.test(ymd)) loadRaces(ymd);
   });
   $('btnRefresh').addEventListener('click', () => loadRaces(inputToYmd(date.value)));
-  for (const [id, k] of [['orgJra', 'jra'], ['orgNar', 'nar']]) {
-    $(id).checked = !!state.orgs[k];
-    $(id).addEventListener('change', (e) => { state.orgs[k] = e.target.checked; save(); loadRaces(inputToYmd(date.value)); });
-  }
+  $('orgTag').textContent = IS_NAR ? '地方競馬' : '中央競馬';
 
   // 手入力
   const editor = $('editor');
@@ -1018,13 +1019,10 @@ function showVote(key) {
     if (k === 'ipat') ipatView = wv;
   }
   for (const [name, wv] of Object.entries(voteViews)) setViewOn(wv, name === k);
-  $('vpIpat').setAttribute('aria-pressed', k === 'ipat' ? 'true' : 'false');
-  $('vpSpat').setAttribute('aria-pressed', k === 'spat4' ? 'true' : 'false');
+  $('voteTitle').textContent = k === 'spat4' ? 'SPAT4' : '即PAT';
   $('credPanel').hidden = true;
 }
 function setupIpat() {
-  $('vpIpat').addEventListener('click', () => { showVote('ipat'); refreshCredMsg(); });
-  $('vpSpat').addEventListener('click', () => { showVote('spat4'); refreshCredMsg(); });
   $('iHome').addEventListener('click', () => {
     const wv = curVote();
     const home = VOTE[state.votePane].home;
@@ -1152,7 +1150,7 @@ async function setupUpdate() {
   window.keiba.onUpdate(show);
   show(await window.keiba.updateState());
   $('btnUpdate').addEventListener('click', () => {
-    if (window.confirm('アプリを再起動して更新します。即PATのログインは消えます。よろしいですか？')) {
+    if (window.confirm(`アプリを再起動して更新します。${IS_NAR ? 'SPAT4' : '即PAT'}のログインは消えます。よろしいですか？`)) {
       window.keiba.updateInstall();
     }
   });
@@ -1171,7 +1169,7 @@ function builtinLayouts() {
   return [
     { name: '標準', left: 480, right: 820, videoH: 330, videoFolded: false },
     { name: '映像を大きく', left: big, right: clamp(Math.round(W * 0.27), 360, 820), videoH: Math.round(big * 9 / 16) + 64, videoFolded: false },
-    { name: '即PATを広く', left: 380, right: clamp(Math.round(W * 0.45), 600, 1300), videoH: 270, videoFolded: false },
+    { name: IS_NAR ? 'SPAT4を広く' : '即PATを広く', left: 380, right: clamp(Math.round(W * 0.45), 600, 1300), videoH: 270, videoFolded: false },
     { name: 'Claudeを広く', left: 340, right: 520, videoH: 240, videoFolded: true },
   ];
 }
@@ -1408,6 +1406,8 @@ function setupSettings() {
 
 // ---------- 起動 ----------
 function init() {
+  document.body.classList.add(IS_NAR ? 'v-nar' : 'v-jra');
+  document.title = IS_NAR ? '地方競馬ウィンドウ' : '競馬ウィンドウ';
   normalizeLayout();
   setLayoutVars();
   setupSplitters();

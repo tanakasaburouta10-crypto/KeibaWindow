@@ -1,6 +1,7 @@
 'use strict';
-// 競馬ウィンドウ：残り時間の一覧・Claude・映像・即PAT を1つの窓に並べる。
-// このアプリは投票の入力や購入を一切行わない。即PATの画面を表示するだけ。
+// 競馬ウィンドウ：残り時間の一覧・Claude・映像・投票画面 を1つの窓に並べる。
+// 同じソースから2つのアプリを作る：中央競馬用（即PAT）と、地方競馬用（SPAT4）。
+// このアプリは投票の入力や購入を一切行わない。投票サイトの画面を表示するだけ。
 const { app, BrowserWindow, ipcMain, session, Menu, shell, safeStorage, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -12,6 +13,14 @@ app.userAgentFallback =
   `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`;
 
 app.commandLine.appendSwitch('lang', 'ja');
+
+// どちらのアプリか。地方競馬用は、ビルドのときに package.json へ keibaVariant: 'nar' を入れる
+const VARIANT = (process.env.KEIBA_VARIANT || require('./package.json').keibaVariant) === 'nar' ? 'nar' : 'jra';
+const IS_NAR = VARIANT === 'nar';
+// 設定・ログイン状態の置き場所は、2つのアプリで分ける（中央競馬用は今までの場所のまま）
+if (IS_NAR && !process.env.KEIBA_TEST) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'keiba-window-nar'));
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -39,14 +48,15 @@ function createWindow() {
     show: false,
     backgroundColor: '#14161a',
     autoHideMenuBar: true,
-    title: '競馬ウィンドウ',
-    icon: path.join(__dirname, 'app', 'icon.png'),
+    title: IS_NAR ? '地方競馬ウィンドウ' : '競馬ウィンドウ',
+    icon: path.join(__dirname, 'app', IS_NAR ? 'icon-nar.png' : 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       webviewTag: true,
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
+      additionalArguments: [`--keiba-variant=${VARIANT}`],
     },
   });
   win.once('ready-to-show', () => {
@@ -198,8 +208,9 @@ const CRED_SITES = {
     },
   },
 };
-const credSite = (site) => CRED_SITES[site === 'spat4' ? 'spat4' : 'ipat'];
-const credSiteName = (site) => (site === 'spat4' ? 'spat4' : 'ipat');
+// 扱う投票サイトはアプリの種類で決まる（中央競馬用＝即PAT、地方競馬用＝SPAT4）。画面からの指定では変えられない
+const credSiteName = () => (IS_NAR ? 'spat4' : 'ipat');
+const credSite = () => CRED_SITES[credSiteName()];
 const credFile = (site) => path.join(app.getPath('userData'), credSite(site).file);
 const fromOurWindow = (e) => !!win && e.sender === win.webContents;
 function readCred(site) {
@@ -360,6 +371,10 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  // 中央競馬用のアプリは SPAT4 を扱わなくなったので、前の版で保存したSPAT4のIDは消す
+  if (!IS_NAR) {
+    try { fs.unlinkSync(path.join(app.getPath('userData'), 'spat4-ids.bin')); } catch (_err) { /* 無ければそれでよい */ }
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {
       label: '表示',
